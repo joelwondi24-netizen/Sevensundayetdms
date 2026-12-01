@@ -7,6 +7,7 @@ import {
   Lock,
   LogIn,
   ShieldCheck,
+  Smartphone,
   UserPlus,
 } from 'lucide-react';
 import { api } from '../api';
@@ -32,6 +33,7 @@ interface LoginScreenProps {
   lang?: AppLang;
   onChangeLang?: (lang: AppLang) => void;
   platformConfig?: PlatformConfig;
+  onOpenDownloadCenter?: () => void;
 }
 
 const BIOMETRIC_LOCAL_DEVICE_KEY = 'seven_sunday_biometric_device_id';
@@ -55,6 +57,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   lang = 'en',
   onChangeLang,
   platformConfig,
+  onOpenDownloadCenter,
 }) => {
   const { t, dir } = useI18n();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
@@ -896,6 +899,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </form>
             )}
           </>
+        )}
+
+        {onOpenDownloadCenter && (
+          <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 text-center">
+            <button
+              type="button"
+              onClick={onOpenDownloadCenter}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-[#18243A] dark:text-sky-200 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#EAF4FF] dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 hover:border-[#087CEB] rounded-lg transition-colors"
+            >
+              <Smartphone className="w-4 h-4 text-[#087CEB]" />
+              <span>Download App (Android, iOS, Windows, Mac, Linux, PWA)</span>
+            </button>
+          </div>
         )}
       </div>
     </div>

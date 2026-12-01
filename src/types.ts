@@ -47,7 +47,8 @@ export type ModuleKey =
   | 'reports'
   | 'chat'
   | 'audit'
-  | 'sync';
+  | 'sync'
+  | 'download';
 
 export interface PlatformConfig {
   platform_title: string;
@@ -1322,4 +1323,107 @@ export interface I18nConfigResponse {
   translations: Record<string, string>;
   coverage_counts: Array<{ lang_code: string; count: number }>;
 }
+
+export type AppPlatformId = 'android' | 'ios' | 'windows' | 'macos' | 'linux' | 'chromebook' | 'web';
+
+export type AppPackageType =
+  | 'apk'
+  | 'play_store'
+  | 'app_store'
+  | 'testflight'
+  | 'exe'
+  | 'msix'
+  | 'ms_store'
+  | 'dmg'
+  | 'pkg'
+  | 'appimage'
+  | 'deb'
+  | 'rpm'
+  | 'pwa'
+  | 'web';
+
+export interface AppPlatformRecord {
+  platform: AppPlatformId;
+  display_name: string;
+  min_os_version: string;
+  system_requirements: string;
+  is_enabled: number | boolean;
+  recommended_method: string;
+  updated_at: string;
+}
+
+export interface AppReleaseRecord {
+  id: number;
+  platform: AppPlatformId;
+  package_type: AppPackageType;
+  version: string;
+  channel: 'Stable' | 'Beta';
+  release_date: string;
+  min_os_version: string;
+  architecture: string;
+  description: string;
+  changelog: string;
+  permissions_json: string;
+  file_name: string;
+  download_url: string;
+  store_url: string;
+  testflight_url: string;
+  file_size_bytes: number;
+  file_size_label: string;
+  sha256_checksum: string;
+  security_verified: number | boolean;
+  is_latest: number | boolean;
+  is_recommended: number | boolean;
+  is_published: number | boolean;
+  is_enabled: number | boolean;
+  download_count: number;
+  uploaded_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AppInstallationGuide {
+  id: number;
+  platform: AppPlatformId;
+  title: string;
+  steps_json: string;
+  notes: string;
+  updated_at: string;
+}
+
+export interface AppUpdateNotification {
+  id: number;
+  version: string;
+  channel: 'Stable' | 'Beta';
+  platform: AppPlatformId | 'all';
+  title: string;
+  message: string;
+  is_active: number | boolean;
+  created_by: string;
+  created_at: string;
+}
+
+export interface AppDownloadAnalyticsRow {
+  platform: string;
+  package_type: string;
+  downloads_count: number;
+  pwa_installs_count: number;
+  qr_scans_count: number;
+}
+
+export interface AppDownloadCatalogResponse {
+  app_name: string;
+  official_download_url: string;
+  platforms: AppPlatformRecord[];
+  releases: AppReleaseRecord[];
+  guides: AppInstallationGuide[];
+  notifications: AppUpdateNotification[];
+  totals: {
+    total_downloads: number;
+    total_pwa_installs: number;
+    total_qr_scans: number;
+  };
+  analytics_by_platform?: AppDownloadAnalyticsRow[];
+}
+
 

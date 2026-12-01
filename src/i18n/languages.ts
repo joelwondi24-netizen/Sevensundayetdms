@@ -382,6 +382,7 @@ export const EN_DICTIONARY: Record<string, string> = {
   'nav.audit': 'Audit Logs',
   'nav.sync': 'Backup & Restore',
   'nav.admin': 'Admin Console',
+  'nav.download': 'Download App',
 
   // Auth & First Admin Device Gate
   'auth.welcome': 'Sign In to Seven Sunday ETMS',

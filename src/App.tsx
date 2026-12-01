@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Smartphone,
   Sun,
   TrendingUp,
   Truck,
@@ -46,6 +47,7 @@ import { CompanyDeviceGateModal } from './components/CompanyDeviceGateModal';
 import { CompanyFormsModule } from './components/CompanyFormsModule';
 import { DashboardModule } from './components/DashboardModule';
 import { DevicesModule } from './components/DevicesModule';
+import { DownloadCenterModule } from './components/DownloadCenterModule';
 import { FinanceModule } from './components/FinanceModule';
 import { GatePassModule } from './components/GatePassModule';
 import { HrPayrollModule } from './components/HrPayrollModule';
@@ -115,6 +117,7 @@ const ALL_MODULE_KEYS: ModuleKey[] = [
   'chat',
   'audit',
   'sync',
+  'download',
 ];
 
 const VALID_LANGS: AppLang[] = ['en', 'am', 'om', 'ti', 'ar', 'zh'];
@@ -238,6 +241,7 @@ const NAV_GROUPS: NavGroup[] = [
       { key: 'chat', fallbackLabel: 'Internal Corporate Chat', icon: <MessageSquare className="w-4 h-4" /> },
       { key: 'audit', fallbackLabel: 'Immutable Audit Trail', icon: <Activity className="w-4 h-4" /> },
       { key: 'sync', fallbackLabel: 'Synchronization Center', icon: <HardDriveUpload className="w-4 h-4" /> },
+      { key: 'download', fallbackLabel: 'Download App', icon: <Smartphone className="w-4 h-4" /> },
     ],
   },
 ];
@@ -270,6 +274,7 @@ const MODULE_I18N_KEYS: Record<ModuleKey, string> = {
   chat: 'nav.chat',
   audit: 'nav.audit',
   sync: 'nav.sync',
+  download: 'nav.download',
 };
 
 const NAV_GROUP_I18N_KEYS: Record<string, string> = {
@@ -308,6 +313,7 @@ const MODULE_TITLES: Record<ModuleKey, string> = {
   chat: 'Internal Corporate Chat',
   audit: 'Immutable Security & Activity Audit Trail',
   sync: 'Synchronization Center, Biometric Security & Backup',
+  download: 'Download Seven Sunday ETMS App',
 };
 
 const SUPPLY_CHAIN_KEYS: ModuleKey[] = [
@@ -332,7 +338,16 @@ export default function App() {
   const [tenantRefreshKey, setTenantRefreshKey] = useState(0);
 
   const [company, setCompany] = useState<CompanySettings | null>(null);
-  const [activeModule, setActiveModule] = useState<ModuleKey>('dashboard');
+  const [publicDownloadRoute, setPublicDownloadRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/download';
+  });
+  const [activeModule, setActiveModule] = useState<ModuleKey>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    if (window.location.pathname === '/download') return 'download';
+    const mod = new URLSearchParams(window.location.search).get('module') as ModuleKey | null;
+    return mod && ALL_MODULE_KEYS.includes(mod) ? mod : 'dashboard';
+  });
   const [supplySubTab, setSupplySubTab] = useState<SupplyChainTab>('materials');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -496,6 +511,18 @@ export default function App() {
     } catch {
       // ignore transient connectivity errors
     }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const isDl = window.location.pathname === '/download';
+      setPublicDownloadRoute(isDl);
+      if (isDl) {
+        setActiveModule('download');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   useEffect(() => {
@@ -663,6 +690,28 @@ export default function App() {
     setCurrentUser(null);
   };
 
+  const openPublicDownloadCenter = useCallback(() => {
+    setPublicDownloadRoute(true);
+    try {
+      if (window.location.pathname !== '/download') {
+        window.history.pushState({}, '', '/download');
+      }
+    } catch {
+      // ignore history error
+    }
+  }, []);
+
+  const openLoginFromDownload = useCallback(() => {
+    setPublicDownloadRoute(false);
+    try {
+      if (window.location.pathname === '/download') {
+        window.history.pushState({}, '', '/');
+      }
+    } catch {
+      // ignore history error
+    }
+  }, []);
+
   const handleSelectModule = (key: ModuleKey) => {
     if (!allowedModules.includes(key)) return;
     setActiveModule(key);
@@ -670,6 +719,15 @@ export default function App() {
     setSearchModalOpen(false);
     setGlobalSearch('');
     setDbSearchResults([]);
+    try {
+      if (key === 'download' && window.location.pathname !== '/download') {
+        window.history.pushState({}, '', '/download');
+      } else if (key !== 'download' && window.location.pathname === '/download') {
+        window.history.pushState({}, '', '/');
+      }
+    } catch {
+      // ignore history error
+    }
   };
 
   const deviceGateBlocked = Boolean(
@@ -677,6 +735,60 @@ export default function App() {
   );
 
   if (!currentUser) {
+    if (publicDownloadRoute) {
+      return (
+        <div
+          dir={i18nDir}
+          className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-[#172033] dark:text-slate-100 flex flex-col"
+        >
+          <header className="h-16 bg-[#FFFFFF] dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-20">
+            <button
+              type="button"
+              onClick={openLoginFromDownload}
+              className="flex items-center gap-2.5 text-left min-w-0"
+            >
+              <img
+                src="/assets/aistudio/Seven_Sunday_Logo_2_desktop_addf2fa7.png"
+                alt={company?.brand_name || 'Seven Sunday ETMS'}
+                className="h-9 w-auto object-contain bg-white rounded-lg px-2 py-0.5 shrink-0"
+              />
+              <span className="hidden sm:inline font-display font-bold text-sm text-[#172033] dark:text-white truncate">
+                {company?.brand_name || 'Seven Sunday ETMS'}
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2">
+              {platformConfig.enable_multi_language !== false && <LanguageSwitcher compact />}
+              <button
+                type="button"
+                onClick={() => setDarkMode((d) => !d)}
+                title={darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                className="p-2 text-[#172033] dark:text-slate-300 bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#087CEB] rounded-lg"
+              >
+                {darkMode ? <Sun className="w-4 h-4 text-[#38BDF8]" /> : <Moon className="w-4 h-4" />}
+              </button>
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={openLoginFromDownload}
+                className="px-3.5 py-2 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg whitespace-nowrap"
+              >
+                Sign In to Workspace
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 max-w-[1320px] w-full mx-auto p-4 sm:p-6">
+            <DownloadCenterModule
+              standalonePublic
+              onOpenWeb={openLoginFromDownload}
+              companyName={company?.company_name}
+            />
+          </main>
+        </div>
+      );
+    }
+
     return (
       <>
         <LoginScreen
@@ -688,6 +800,7 @@ export default function App() {
           lang={lang}
           onChangeLang={handleChangeLang}
           platformConfig={platformConfig}
+          onOpenDownloadCenter={openPublicDownloadCenter}
         />
         {deviceGateBlocked && companyDeviceStatus && (
           <CompanyDeviceGateModal
@@ -999,7 +1112,9 @@ export default function App() {
               </button>
             )}
 
-            <PWAInstallButton />
+            <PWAInstallButton
+              onOpenDownloadCenter={() => handleSelectModule('download')}
+            />
 
             {allowedModules.includes('chat') && (
               <button
@@ -1157,6 +1272,12 @@ export default function App() {
               onNavigate={handleSelectModule}
               currentUser={currentUser}
               encryptedSyncKey={encryptedSyncKey}
+            />
+          )}
+          {activeModule === 'download' && (
+            <DownloadCenterModule
+              onOpenWeb={() => handleSelectModule('dashboard')}
+              companyName={company?.company_name}
             />
           )}
         </main>

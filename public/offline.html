@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Offline — Seven Sunday ETMS</title>
+    <meta name="theme-color" content="#18243A" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #18243a;
+        color: #f8fafc;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: #ffffff;
+        color: #172033;
+        border-radius: 20px;
+        border-top: 4px solid #087ceb;
+        padding: 32px 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+        text-align: center;
+      }
+      .logo {
+        width: 64px;
+        height: 64px;
+        border-radius: 14px;
+        border: 1px solid #e2e8f0;
+        padding: 6px;
+        object-fit: contain;
+        margin: 0 auto 16px;
+        display: block;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 14px;
+        line-height: 1.55;
+        color: #475569;
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      button {
+        border: none;
+        border-radius: 10px;
+        padding: 12px 18px;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #087ceb;
+        color: #ffffff;
+      }
+      button:hover {
+        background: #0265c4;
+      }
+      .secondary {
+        background: #f1f5f9;
+        color: #172033;
+      }
+      .secondary:hover {
+        background: #e2e8f0;
+      }
+      .status {
+        margin-top: 16px;
+        font-size: 12px;
+        color: #64748b;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img src="/icons/icon-192x192.png" alt="Seven Sunday ETMS" class="logo" />
+      <h1>You are currently offline</h1>
+      <p>
+        Seven Sunday ETMS could not reach the server. Any cached records remain saved locally, and queued updates will synchronize automatically when your internet or LAN connection returns.
+      </p>
+      <div class="actions">
+        <button type="button" onclick="window.location.reload()">Retry Connection</button>
+        <button type="button" class="secondary" onclick="window.location.href='/'">Open Cached Workspace</button>
+      </div>
+      <div class="status" id="net-status">Waiting for network reconnection...</div>
+    </main>
+    <script>
+      window.addEventListener('online', function () {
+        var el = document.getElementById('net-status');
+        if (el) el.textContent = 'Connection restored! Reloading Seven Sunday ETMS...';
+        setTimeout(function () { window.location.reload(); }, 600);
+      });
+    </script>
+  </body>
+</html>

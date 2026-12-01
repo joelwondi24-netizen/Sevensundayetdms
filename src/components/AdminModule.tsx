@@ -19,6 +19,7 @@ import {
   Send,
   Shield,
   Sliders,
+  Smartphone,
   Sparkles,
   Trash2,
   Unlock,
@@ -29,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
+import { AdminAppDownloadsTab } from './AdminAppDownloadsTab';
 import { useI18n } from '../i18n/I18nProvider';
 import { EN_DICTIONARY, STATIC_LOCALE_CODES, WORLD_LANGUAGES, findWorldLanguage } from '../i18n/languages';
 import type {
@@ -103,6 +105,7 @@ const ALL_MATRIX_MODULES: Array<{ key: ModuleKey; label: string }> = [
   { key: 'chat', label: 'Chat' },
   { key: 'audit', label: 'Audit' },
   { key: 'sync', label: 'Sync' },
+  { key: 'download', label: 'Download App' },
 ];
 
 export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
@@ -126,6 +129,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
   'Human Resource Manager': [
     'dashboard',
@@ -144,6 +148,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
   'Finance Manager': [
     'dashboard',
@@ -158,8 +163,9 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'audit',
     'chat',
     'sync',
+    'download',
   ],
-  Accountant: ['dashboard', 'salary', 'payroll', 'company-forms', 'finance', 'sales-crm', 'reports', 'chat', 'sync'],
+  Accountant: ['dashboard', 'salary', 'payroll', 'company-forms', 'finance', 'sales-crm', 'reports', 'chat', 'sync', 'download'],
   'Inventory Manager': [
     'dashboard',
     'approvals',
@@ -173,6 +179,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
   'Warehouse Manager': [
     'dashboard',
@@ -187,6 +194,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
   'Procurement Officer': [
     'dashboard',
@@ -200,8 +208,9 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
-  'Sales Manager': ['dashboard', 'company-forms', 'sales-crm', 'materials', 'reports', 'chat', 'sync'],
+  'Sales Manager': ['dashboard', 'company-forms', 'sales-crm', 'materials', 'reports', 'chat', 'sync', 'download'],
   'Attendance Officer': [
     'dashboard',
     'approvals',
@@ -214,6 +223,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
   'Security Supervisor': [
     'dashboard',
@@ -227,14 +237,15 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
     'reports',
     'chat',
     'sync',
+    'download',
   ],
-  'Security Guard': ['dashboard', 'gate-pass', 'attendance', 'scheduling', 'company-forms', 'chat', 'sync'],
-  Auditor: ['dashboard', 'company-forms', 'gate-pass', 'gin', 'finance', 'payroll', 'scheduling', 'reports', 'audit', 'approvals', 'chat', 'sync'],
-  Employee: ['dashboard', 'attendance', 'scheduling', 'leave', 'company-forms', 'gate-pass', 'material-requests', 'chat', 'sync'],
-  Viewer: ['dashboard', 'chat', 'sync'],
+  'Security Guard': ['dashboard', 'gate-pass', 'attendance', 'scheduling', 'company-forms', 'chat', 'sync', 'download'],
+  Auditor: ['dashboard', 'company-forms', 'gate-pass', 'gin', 'finance', 'payroll', 'scheduling', 'reports', 'audit', 'approvals', 'chat', 'sync', 'download'],
+  Employee: ['dashboard', 'attendance', 'scheduling', 'leave', 'company-forms', 'gate-pass', 'material-requests', 'chat', 'sync', 'download'],
+  Viewer: ['dashboard', 'chat', 'sync', 'download'],
 };
 
-type AdminTab = 'branding' | 'branches' | 'users' | 'rbac' | 'tenants' | 'platform' | 'logins' | 'device-security' | 'languages' | 'smtp';
+type AdminTab = 'branding' | 'branches' | 'users' | 'rbac' | 'tenants' | 'platform' | 'logins' | 'device-security' | 'languages' | 'app-downloads' | 'smtp';
 
 interface AdminModuleProps {
   settings: CompanySettings | null;
@@ -1059,6 +1070,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     { key: 'users', label: 'User Accounts', icon: <Users className="w-3.5 h-3.5" /> },
     { key: 'rbac', label: 'RBAC Roles', icon: <Shield className="w-3.5 h-3.5" /> },
     { key: 'logins', label: 'Logins & Device Connections', icon: <Cpu className="w-3.5 h-3.5" /> },
+    { key: 'app-downloads', label: 'App & Download Management', icon: <Smartphone className="w-3.5 h-3.5" /> },
     { key: 'smtp', label: 'Backup, Reset & SMTP', icon: <Database className="w-3.5 h-3.5" /> },
   ];
 
@@ -3132,6 +3144,9 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
           </div>
         );
       })()}
+
+      {/* TAB: APP & DOWNLOAD MANAGEMENT */}
+      {tab === 'app-downloads' && <AdminAppDownloadsTab />}
 
       {/* TAB 6: BACKUP, RESET & SMTP */}
       {tab === 'smtp' && (

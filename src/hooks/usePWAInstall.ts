@@ -1,12 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { detectVisitorDevice, type SmartDeviceProfile } from '../utils/deviceDetection';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform?: string }>;
+}
+
+declare global {
+  interface Window {
+    __ssDeferredInstallPrompt?: BeforeInstallPromptEvent | null;
+    __ssUpdateSW?: (reloadPage?: boolean) => Promise<void>;
+  }
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() =>
+    typeof window !== 'undefined' ? window.__ssDeferredInstallPrompt || null : null
+  );
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -14,45 +24,82 @@ export function usePWAInstall() {
       Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone)
     );
   });
-
-  const isIOS =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(window as Window & { MSStream?: unknown }).MSStream;
+  const [updateReady, setUpdateReady] = useState<boolean>(false);
+  const [deviceProfile] = useState<SmartDeviceProfile>(() => detectVisitorDevice());
 
   useEffect(() => {
+    const media = window.matchMedia('(display-mode: standalone)');
+    const onDisplayChange = (ev: MediaQueryListEvent) => {
+      if (ev.matches) setIsInstalled(true);
+    };
+
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
+      const promptEvent = e as BeforeInstallPromptEvent;
+      window.__ssDeferredInstallPrompt = promptEvent;
+      setDeferredPrompt(promptEvent);
     };
+
     const onInstalled = () => {
+      window.__ssDeferredInstallPrompt = null;
       setIsInstalled(true);
       setDeferredPrompt(null);
+      fetch('/api/app-downloads/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event_type: 'pwa_install',
+          platform: deviceProfile.platform,
+          package_type: 'pwa',
+        }),
+      }).catch(() => {});
+    };
+
+    const onUpdateAvailable = () => {
+      setUpdateReady(true);
     };
 
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
     window.addEventListener('appinstalled', onInstalled);
+    window.addEventListener('sevensunday:pwa-update-available', onUpdateAvailable);
+    media.addEventListener?.('change', onDisplayChange);
     return () => {
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       window.removeEventListener('appinstalled', onInstalled);
+      window.removeEventListener('sevensunday:pwa-update-available', onUpdateAvailable);
+      media.removeEventListener?.('change', onDisplayChange);
     };
-  }, []);
+  }, [deviceProfile.platform]);
 
-  const install = async () => {
-    if (!deferredPrompt) return;
-    await deferredPrompt.prompt();
-    const choice = await deferredPrompt.userChoice;
+  const install = useCallback(async (): Promise<'accepted' | 'dismissed' | 'unavailable'> => {
+    const promptEv = deferredPrompt || window.__ssDeferredInstallPrompt;
+    if (!promptEv) return 'unavailable';
+    await promptEv.prompt();
+    const choice = await promptEv.userChoice;
     if (choice.outcome === 'accepted') {
       setIsInstalled(true);
     }
+    window.__ssDeferredInstallPrompt = null;
     setDeferredPrompt(null);
-  };
+    return choice.outcome;
+  }, [deferredPrompt]);
+
+  const applyUpdate = useCallback(async () => {
+    if (window.__ssUpdateSW) {
+      await window.__ssUpdateSW(true);
+    } else {
+      window.location.reload();
+    }
+  }, []);
 
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
-    isIOS,
+    isIOS: deviceProfile.isIOS,
+    deviceProfile,
+    updateReady,
     install,
+    applyUpdate,
   };
 }
 

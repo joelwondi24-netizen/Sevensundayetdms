@@ -10,6 +10,7 @@ import Database from 'better-sqlite3';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
+import QRCode from 'qrcode';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -113,6 +114,10 @@ if (!fs.existsSync(DATA_DIR)) {
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 if (!fs.existsSync(BACKUP_DIR)) {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
+}
+const APP_RELEASES_DIR = path.join(DATA_DIR, 'app_releases');
+if (!fs.existsSync(APP_RELEASES_DIR)) {
+  fs.mkdirSync(APP_RELEASES_DIR, { recursive: true });
 }
 
 function loadOrCreateMasterKey(): Buffer {
@@ -1229,6 +1234,93 @@ CREATE TABLE IF NOT EXISTS i18n_phrase_cache (
   UNIQUE(lang_code, source_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_i18n_phrase_lang_hash ON i18n_phrase_cache(lang_code, source_hash);
+
+CREATE TABLE IF NOT EXISTS app_platforms (
+  platform TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  min_os_version TEXT NOT NULL DEFAULT '',
+  system_requirements TEXT NOT NULL DEFAULT '',
+  is_enabled INTEGER NOT NULL DEFAULT 1,
+  recommended_method TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_releases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL,
+  package_type TEXT NOT NULL,
+  version TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'Stable',
+  release_date TEXT NOT NULL,
+  min_os_version TEXT NOT NULL DEFAULT '',
+  architecture TEXT NOT NULL DEFAULT 'Universal',
+  description TEXT NOT NULL DEFAULT '',
+  changelog TEXT NOT NULL DEFAULT '',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  file_name TEXT NOT NULL DEFAULT '',
+  file_storage_path TEXT NOT NULL DEFAULT '',
+  download_url TEXT NOT NULL DEFAULT '',
+  store_url TEXT NOT NULL DEFAULT '',
+  testflight_url TEXT NOT NULL DEFAULT '',
+  file_size_bytes INTEGER NOT NULL DEFAULT 0,
+  file_size_label TEXT NOT NULL DEFAULT '',
+  sha256_checksum TEXT NOT NULL DEFAULT '',
+  security_verified INTEGER NOT NULL DEFAULT 1,
+  is_latest INTEGER NOT NULL DEFAULT 0,
+  is_recommended INTEGER NOT NULL DEFAULT 0,
+  is_published INTEGER NOT NULL DEFAULT 1,
+  is_enabled INTEGER NOT NULL DEFAULT 1,
+  download_count INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_downloads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  release_id INTEGER NOT NULL,
+  platform TEXT NOT NULL,
+  package_type TEXT NOT NULL,
+  version TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'Stable',
+  ip_hash TEXT NOT NULL DEFAULT '',
+  device_os TEXT NOT NULL DEFAULT '',
+  browser TEXT NOT NULL DEFAULT '',
+  downloaded_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_installation_guides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  platform TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  steps_json TEXT NOT NULL DEFAULT '[]',
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_update_notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  version TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'Stable',
+  platform TEXT NOT NULL DEFAULT 'all',
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_download_analytics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  stat_date TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  package_type TEXT NOT NULL,
+  downloads_count INTEGER NOT NULL DEFAULT 0,
+  pwa_installs_count INTEGER NOT NULL DEFAULT 0,
+  qr_scans_count INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  UNIQUE(stat_date, platform, package_type)
+);
 `);
 
 ensureColumn('device_sync_logs', 'k40_fp_count', 'INTEGER');
@@ -2372,6 +2464,122 @@ function seedWorkforceDefaultsForTenant(tenantId: number) {
       insHol.run(tenantId, dt, nm, notes, now);
     }
   }
+
+  // Seed supported App Download platforms & guides cleanly (no fake binary URLs)
+  const platCnt = (db.prepare('SELECT COUNT(*) as c FROM app_platforms').get() as { c: number }).c;
+  if (platCnt === 0) {
+    const insPlat = db.prepare(`
+      INSERT INTO app_platforms (platform, display_name, min_os_version, system_requirements, is_enabled, recommended_method, updated_at)
+      VALUES (?, ?, ?, ?, 1, ?, ?)
+    `);
+    const defaultPlatforms: Array<[string, string, string, string, string, string]> = [
+      ['android', 'Android (Phone & Tablet)', 'Android 8.0+ (Oreo)', 'Android 8.0 or newer · 80 MB free storage · Samsung, Pixel, Huawei & Android tablets', 'Signed APK / Google Play / PWA', now],
+      ['ios', 'iPhone & iPad (iOS / iPadOS)', 'iOS / iPadOS 15.0+', 'iPhone or iPad running iOS/iPadOS 15+ · Safari Add to Home Screen or App Store', 'App Store / TestFlight / Safari PWA', now],
+      ['windows', 'Windows 10 & Windows 11', 'Windows 10 (64-bit) or Windows 11', '64-bit x64/ARM64 · 4 GB RAM · 200 MB free disk · Edge / Chrome PWA supported', 'Windows EXE/MSIX Installer or PWA', now],
+      ['macos', 'macOS (MacBook & iMac)', 'macOS 12 Monterey or newer', 'Apple Silicon (M1–M4) & Intel Universal · 4 GB RAM · 200 MB free disk', 'macOS DMG/PKG or PWA', now],
+      ['linux', 'Linux (Ubuntu & Distros)', 'Ubuntu 20.04+ / Debian 11+ / Fedora 38+', 'x64 or ARM64 · AppImage (FUSE), .deb, or .rpm package · Chrome/Brave PWA', 'AppImage / DEB / RPM or PWA', now],
+      ['chromebook', 'Chromebook (ChromeOS)', 'ChromeOS 100+', 'Any Chromebook with Google Chrome · Instant standalone PWA installation', 'Install as ChromeOS PWA', now],
+      ['web', 'Web Browser (All OS)', 'Modern HTTPS Browser', 'Google Chrome, Microsoft Edge, Safari, Firefox, Opera, Samsung Internet, Brave', 'Open Web Workspace / Install PWA', now],
+    ];
+    for (const row of defaultPlatforms) {
+      insPlat.run(...row);
+    }
+  }
+
+  const guideCnt = (db.prepare('SELECT COUNT(*) as c FROM app_installation_guides').get() as { c: number }).c;
+  if (guideCnt === 0) {
+    const insGuide = db.prepare(`
+      INSERT INTO app_installation_guides (platform, title, steps_json, notes, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    const guides: Array<[string, string, string[], string]> = [
+      [
+        'android',
+        'Android Smartphone & Tablet Installation',
+        [
+          'Recommended: Tap "Install Seven Sunday ETMS (PWA)" in Chrome/Samsung Internet/Edge, or tap "Get it on Google Play" when published.',
+          'For direct APK sideloading: Download the official signed Seven Sunday ETMS APK below and verify its SHA-256 checksum.',
+          'Open the downloaded .apk file from your Downloads notification and allow "Install unknown apps" for your browser if prompted.',
+          'Launch Seven Sunday ETMS and sign in using your existing corporate account.',
+        ],
+        'Compatible with Samsung Galaxy, Google Pixel, Huawei, and Android tablets.',
+      ],
+      [
+        'ios',
+        'iPhone & iPad Installation Guide (Safari & App Store)',
+        [
+          'Open this official page in Safari on your iPhone or iPad (or open the App Store / TestFlight link if published by your administrator).',
+          'Tap the Share icon at the bottom or top toolbar in Safari.',
+          'Scroll down and tap "Add to Home Screen".',
+          'Confirm the name "SevenSunday" and tap Add to launch Seven Sunday ETMS in full-screen standalone mode.',
+        ],
+        'APK files are never offered for iOS or iPadOS. Use App Store, TestFlight, or Safari Add to Home Screen.',
+      ],
+      [
+        'windows',
+        'Windows 10 & Windows 11 Installation Guide',
+        [
+          'Click "Download for Windows" (.exe or .msix) when an official release is published, or click "Install as PWA" directly in Edge or Chrome.',
+          'Verify the SHA-256 checksum before running the installer.',
+          'Run the signed Seven Sunday ETMS Setup installer and follow the on-screen wizard (if Windows SmartScreen prompts, verify publisher details).',
+          'Launch Seven Sunday ETMS from your Start Menu or Desktop shortcut and sign in.',
+        ],
+        'Supports Windows 10 (1903+) and Windows 11 on x64 and ARM64 PCs.',
+      ],
+      [
+        'macos',
+        'macOS (MacBook & iMac) Installation Guide',
+        [
+          'Download the official Seven Sunday ETMS .dmg (or .pkg) installer when published, or click "Install as PWA" in Chrome/Edge, or Safari → File → Add to Dock.',
+          'Double-click the .dmg file and drag Seven Sunday ETMS into your Applications folder.',
+          'Supports both Apple Silicon (M1/M2/M3/M4) and Intel Macs natively via Universal builds.',
+          'If macOS Gatekeeper asks on first launch, right-click the app in Applications and select Open.',
+        ],
+        'Requires macOS 12 Monterey or newer.',
+      ],
+      [
+        'linux',
+        'Linux (Ubuntu, Debian, Fedora) Installation Guide',
+        [
+          'For AppImage: Download the .AppImage file, run "chmod +x Seven-Sunday-ETMS*.AppImage", then launch it directly.',
+          'For Ubuntu/Debian (.deb): Download the .deb package and run "sudo apt install ./seven-sunday-etms_*.deb".',
+          'For Fedora/RHEL (.rpm): Download the .rpm package and run "sudo dnf install ./seven-sunday-etms-*.rpm".',
+          'Alternatively, click "Install as PWA" in Google Chrome, Brave, or Microsoft Edge on any Linux desktop.',
+        ],
+        'Tested on Ubuntu 20.04/22.04/24.04, Debian, Fedora, and Arch Linux.',
+      ],
+      [
+        'chromebook',
+        'Chromebook (ChromeOS) Installation Guide',
+        [
+          'Open Seven Sunday ETMS in Google Chrome on your Chromebook.',
+          'Click the "Install Seven Sunday ETMS" button on this page or click the Install icon in the Chrome address bar.',
+          'Confirm installation to pin Seven Sunday ETMS to your ChromeOS App Launcher and Shelf.',
+        ],
+        'Runs natively in standalone window mode with offline IndexedDB sync.',
+      ],
+      [
+        'web',
+        'Web Browser Instant Access',
+        [
+          'Use Seven Sunday ETMS directly in Chrome, Edge, Safari, Firefox, Opera, Samsung Internet, or Brave with zero installation.',
+          'Scan the QR code with your phone or tablet camera to open the official Download Center automatically.',
+        ],
+        'Always served over HTTPS with automatic background updates.',
+      ],
+    ];
+    for (const [plat, title, steps, notes] of guides) {
+      insGuide.run(plat, title, JSON.stringify(steps), notes, now);
+    }
+  }
+
+  const notifCnt = (db.prepare('SELECT COUNT(*) as c FROM app_update_notifications').get() as { c: number }).c;
+  if (notifCnt === 0) {
+    db.prepare(`
+      INSERT INTO app_update_notifications (version, channel, platform, title, message, is_active, created_by, created_at)
+      VALUES ('1.0.0', 'Stable', 'all', 'Seven Sunday ETMS PWA & Multi-Device Center Live', 'Install Seven Sunday ETMS directly on Android, iPhone/iPad, Windows, macOS, Linux, and Chromebook using your existing corporate account.', 1, 'System', ?)
+    `).run(now);
+  }
 }
 
 seedIfEmpty();
@@ -2764,6 +2972,7 @@ app.use('/api', (req: AuthedRequest, res, next) => {
 
   if (
     PUBLIC_API_EXEMPT.has(fullPath) ||
+    fullPath.startsWith('/api/app-downloads/') ||
     (req.method === 'GET' && (fullPath === '/api/company-settings' || fullPath === '/api/tenants'))
   ) {
     next();
@@ -2881,6 +3090,7 @@ app.use('/api', (req: AuthedRequest, res, next) => {
     fullPath.startsWith('/api/security/company-devices/') ||
     fullPath.startsWith('/api/auth/') ||
     fullPath.startsWith('/api/i18n/') ||
+    fullPath.startsWith('/api/app-downloads/') ||
     fullPath.startsWith('/api/devices/zkteco/connector/') ||
     fullPath === '/api/health';
   if (!bypassDeviceGate) {
@@ -15054,6 +15264,735 @@ app.delete('/api/admin/backups/:filename', (req, res) => {
   }
   fs.unlinkSync(resolved);
   logAudit(req, 'DELETE', 'Admin', `Removed SQLite backup snapshot ${filename}`);
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// MULTI-DEVICE APP DOWNLOAD & INSTALLATION CENTER + ADMIN RELEASE MANAGEMENT
+// ============================================================================
+const ALLOWED_PACKAGE_EXTS: Record<string, string[]> = {
+  apk: ['.apk'],
+  exe: ['.exe'],
+  msix: ['.msix', '.msixbundle'],
+  dmg: ['.dmg'],
+  pkg: ['.pkg'],
+  appimage: ['.appimage'],
+  deb: ['.deb'],
+  rpm: ['.rpm'],
+};
+
+const VALID_APP_PLATFORMS = new Set(['android', 'ios', 'windows', 'macos', 'linux', 'chromebook', 'web']);
+const VALID_PACKAGE_TYPES = new Set([
+  'apk',
+  'play_store',
+  'app_store',
+  'testflight',
+  'exe',
+  'msix',
+  'ms_store',
+  'dmg',
+  'pkg',
+  'appimage',
+  'deb',
+  'rpm',
+  'pwa',
+  'web',
+]);
+
+function formatFileSizeLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function validateUploadedPackageBinary(
+  packageType: string,
+  originalName: string,
+  buf: Buffer
+): { ok: boolean; error?: string; ext?: string } {
+  if (!buf || buf.length < 16) {
+    return { ok: false, error: 'Uploaded package file is empty or too small.' };
+  }
+  if (buf.length > 250 * 1024 * 1024) {
+    return { ok: false, error: 'Package exceeds maximum allowed size of 250 MB.' };
+  }
+  const allowedExts = ALLOWED_PACKAGE_EXTS[packageType];
+  if (!allowedExts) {
+    return { ok: false, error: `Package type "${packageType}" does not accept binary uploads.` };
+  }
+  const lowerName = originalName.toLowerCase();
+  const matchedExt = allowedExts.find((ext) => lowerName.endsWith(ext));
+  if (!matchedExt) {
+    return { ok: false, error: `Invalid file extension for ${packageType.toUpperCase()}. Expected ${allowedExts.join(' or ')}.` };
+  }
+
+  // Malware / HTML-spoofing sanity check on file header
+  const headText = buf.subarray(0, Math.min(256, buf.length)).toString('utf8').toLowerCase();
+  if (headText.includes('<!doctype html') || headText.includes('<html') || headText.includes('<script')) {
+    return { ok: false, error: 'Rejected file: HTML or script payload detected instead of native installer binary.' };
+  }
+
+  // Magic-byte validation for executable / archive installers
+  if ((packageType === 'apk' || packageType === 'msix') && !(buf[0] === 0x50 && buf[1] === 0x4b)) {
+    return { ok: false, error: `Invalid ${packageType.toUpperCase()} archive signature (expected ZIP/PK header).` };
+  }
+  if (packageType === 'exe' && !(buf[0] === 0x4d && buf[1] === 0x5a)) {
+    return { ok: false, error: 'Invalid Windows EXE signature (expected MZ PE header).' };
+  }
+  if (packageType === 'deb' && buf.subarray(0, 7).toString('ascii') !== '!<arch>') {
+    return { ok: false, error: 'Invalid Debian .deb archive signature (expected !<arch> header).' };
+  }
+  if (packageType === 'rpm' && !(buf[0] === 0xed && buf[1] === 0xab && buf[2] === 0xee && buf[3] === 0xdb)) {
+    return { ok: false, error: 'Invalid RPM package signature.' };
+  }
+  if (packageType === 'pkg' && buf.subarray(0, 4).toString('ascii') !== 'xar!') {
+    return { ok: false, error: 'Invalid macOS .pkg signature (expected xar! header).' };
+  }
+  if (packageType === 'appimage' && !(buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46)) {
+    return { ok: false, error: 'Invalid Linux AppImage signature (expected ELF executable header).' };
+  }
+
+  return { ok: true, ext: matchedExt };
+}
+
+function sanitizeReleaseForPublic(row: Record<string, unknown>, baseUrl = ''): Record<string, unknown> {
+  const hasStoredFile = Boolean(row.file_storage_path && String(row.file_storage_path).trim());
+  const publicDownloadUrl = hasStoredFile
+    ? `${baseUrl}/api/app-downloads/packages/${row.id}/download`
+    : String(row.download_url || '');
+  const copy = { ...row };
+  delete copy.file_storage_path;
+  copy.download_url = publicDownloadUrl;
+  return copy;
+}
+
+function getRequestPublicOrigin(req: express.Request): string {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function isValidHttpUrlOrEmpty(raw: string): boolean {
+  if (!raw.trim()) return true;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/app-downloads/catalog', (req, res) => {
+  const origin = getRequestPublicOrigin(req);
+  const platforms = db.prepare('SELECT * FROM app_platforms ORDER BY platform ASC').all();
+  const releasesRaw = db
+    .prepare(
+      `SELECT * FROM app_releases
+       WHERE is_published = 1 AND is_enabled = 1
+       ORDER BY is_latest DESC, is_recommended DESC, release_date DESC, id DESC`
+    )
+    .all() as Array<Record<string, unknown>>;
+  const releases = releasesRaw
+    .filter((r) => !(r.platform === 'ios' && r.package_type === 'apk'))
+    .map((r) => sanitizeReleaseForPublic(r));
+  const guides = db.prepare('SELECT * FROM app_installation_guides ORDER BY id ASC').all();
+  const notifications = db
+    .prepare('SELECT * FROM app_update_notifications WHERE is_active = 1 ORDER BY id DESC LIMIT 10')
+    .all();
+  const totalsRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(downloads_count), 0) as total_downloads,
+         COALESCE(SUM(pwa_installs_count), 0) as total_pwa_installs,
+         COALESCE(SUM(qr_scans_count), 0) as total_qr_scans
+       FROM app_download_analytics`
+    )
+    .get() as { total_downloads: number; total_pwa_installs: number; total_qr_scans: number };
+
+  res.json({
+    app_name: 'Seven Sunday ETMS',
+    official_download_url: `${origin}/download`,
+    platforms,
+    releases,
+    guides,
+    notifications,
+    totals: totalsRow,
+  });
+});
+
+app.get('/api/app-downloads/qr', async (req, res) => {
+  try {
+    const origin = getRequestPublicOrigin(req);
+    const targetUrl = `${origin}/download?source=qr`;
+    const fmt = String(req.query.format || 'svg').toLowerCase();
+    const asAttachment = req.query.download === '1' || req.query.download === 'true';
+
+    if (fmt === 'png') {
+      const pngBuffer = await QRCode.toBuffer(targetUrl, {
+        type: 'png',
+        width: 512,
+        margin: 2,
+        color: { dark: '#18243A', light: '#FFFFFF' },
+      });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (asAttachment) {
+        res.setHeader('Content-Disposition', 'attachment; filename="seven-sunday-etms-download-qr.png"');
+      }
+      res.send(pngBuffer);
+      return;
+    }
+
+    const svgStr = await QRCode.toString(targetUrl, {
+      type: 'svg',
+      width: 320,
+      margin: 2,
+      color: { dark: '#18243A', light: '#FFFFFF' },
+    });
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (asAttachment) {
+      res.setHeader('Content-Disposition', 'attachment; filename="seven-sunday-etms-download-qr.svg"');
+    }
+    res.send(svgStr);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to generate QR code' });
+  }
+});
+
+app.post('/api/app-downloads/track', (req, res) => {
+  const b = (req.body || {}) as Record<string, unknown>;
+  const eventType = String(b.event_type || '').trim();
+  const platform = String(b.platform || 'web').trim().toLowerCase();
+  const packageType = String(b.package_type || 'pwa').trim().toLowerCase();
+  if (!VALID_APP_PLATFORMS.has(platform) || !VALID_PACKAGE_TYPES.has(packageType)) {
+    res.status(400).json({ error: 'Invalid platform or package type.' });
+    return;
+  }
+  const today = eatToday();
+  const now = new Date().toISOString();
+  const dlInc = eventType === 'download' || eventType === 'store_click' ? 1 : 0;
+  const pwaInc = eventType === 'pwa_install' ? 1 : 0;
+  const qrInc = eventType === 'qr_scan' ? 1 : 0;
+  if (dlInc === 0 && pwaInc === 0 && qrInc === 0) {
+    res.status(400).json({ error: 'Invalid event_type.' });
+    return;
+  }
+  db.prepare(
+    `INSERT INTO app_download_analytics (stat_date, platform, package_type, downloads_count, pwa_installs_count, qr_scans_count, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(stat_date, platform, package_type) DO UPDATE SET
+       downloads_count = downloads_count + excluded.downloads_count,
+       pwa_installs_count = pwa_installs_count + excluded.pwa_installs_count,
+       qr_scans_count = qr_scans_count + excluded.qr_scans_count,
+       updated_at = excluded.updated_at`
+  ).run(today, platform, packageType, dlInc, pwaInc, qrInc, now);
+  res.json({ ok: true });
+});
+
+app.get('/api/app-downloads/packages/:id/download', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid package ID.' });
+    return;
+  }
+  const rel = db
+    .prepare('SELECT * FROM app_releases WHERE id = ? AND is_published = 1 AND is_enabled = 1')
+    .get(id) as Record<string, unknown> | undefined;
+  if (!rel) {
+    res.status(404).json({ error: 'Requested application package is not published or not available.' });
+    return;
+  }
+  if (rel.platform === 'ios' && rel.package_type === 'apk') {
+    res.status(403).json({ error: 'APK packages are not supported on iOS devices.' });
+    return;
+  }
+  const relStorageName = path.basename(String(rel.file_storage_path || '').trim());
+  if (!relStorageName) {
+    res.status(404).json({ error: 'No binary package file attached to this release.' });
+    return;
+  }
+  const resolved = path.resolve(APP_RELEASES_DIR, relStorageName);
+  const baseWithSep = path.resolve(APP_RELEASES_DIR) + path.sep;
+  if (!resolved.startsWith(baseWithSep) || !fs.existsSync(resolved)) {
+    res.status(404).json({ error: 'Package file is missing on server storage.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const today = eatToday();
+  const ua = String(req.headers['user-agent'] || '').slice(0, 120);
+  const ipHash = sha256Hex(getClientIp(req)).slice(0, 16);
+
+  db.prepare('UPDATE app_releases SET download_count = download_count + 1 WHERE id = ?').run(id);
+  db.prepare(
+    `INSERT INTO app_downloads (release_id, platform, package_type, version, channel, ip_hash, device_os, browser, downloaded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    String(rel.platform),
+    String(rel.package_type),
+    String(rel.version),
+    String(rel.channel || 'Stable'),
+    ipHash,
+    String(req.query.os || rel.platform).slice(0, 40),
+    ua.slice(0, 60),
+    now
+  );
+  db.prepare(
+    `INSERT INTO app_download_analytics (stat_date, platform, package_type, downloads_count, pwa_installs_count, qr_scans_count, updated_at)
+     VALUES (?, ?, ?, 1, 0, 0, ?)
+     ON CONFLICT(stat_date, platform, package_type) DO UPDATE SET
+       downloads_count = downloads_count + 1,
+       updated_at = excluded.updated_at`
+  ).run(today, String(rel.platform), String(rel.package_type), now);
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (rel.sha256_checksum) {
+    res.setHeader('X-Checksum-SHA256', String(rel.sha256_checksum));
+  }
+  const safeDownloadName = String(rel.file_name || relStorageName).replace(/[^a-zA-Z0-9._-]/g, '_');
+  res.download(resolved, safeDownloadName);
+});
+
+app.get('/api/admin/app-releases', (req, res) => {
+  const origin = getRequestPublicOrigin(req);
+  const platforms = db.prepare('SELECT * FROM app_platforms ORDER BY platform ASC').all();
+  const releasesRaw = db
+    .prepare('SELECT * FROM app_releases ORDER BY is_latest DESC, is_recommended DESC, release_date DESC, id DESC')
+    .all() as Array<Record<string, unknown>>;
+  const releases = releasesRaw.map((r) => sanitizeReleaseForPublic(r));
+  const guides = db.prepare('SELECT * FROM app_installation_guides ORDER BY id ASC').all();
+  const notifications = db.prepare('SELECT * FROM app_update_notifications ORDER BY id DESC').all();
+  const analyticsByPlatform = db
+    .prepare(
+      `SELECT platform, package_type,
+         SUM(downloads_count) as downloads_count,
+         SUM(pwa_installs_count) as pwa_installs_count,
+         SUM(qr_scans_count) as qr_scans_count
+       FROM app_download_analytics
+       GROUP BY platform, package_type
+       ORDER BY downloads_count DESC`
+    )
+    .all();
+  const totals = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(downloads_count), 0) as total_downloads,
+         COALESCE(SUM(pwa_installs_count), 0) as total_pwa_installs,
+         COALESCE(SUM(qr_scans_count), 0) as total_qr_scans
+       FROM app_download_analytics`
+    )
+    .get();
+
+  res.json({
+    app_name: 'Seven Sunday ETMS',
+    official_download_url: `${origin}/download`,
+    platforms,
+    releases,
+    guides,
+    notifications,
+    totals,
+    analytics_by_platform: analyticsByPlatform,
+  });
+});
+
+app.post(
+  '/api/admin/app-releases/upload',
+  express.raw({ type: 'application/octet-stream', limit: '250mb' }),
+  (req: AuthedRequest, res) => {
+    try {
+      const metaHeader = String(req.headers['x-release-meta'] || '').trim();
+      if (!metaHeader) {
+        res.status(400).json({ error: 'Missing x-release-meta header.' });
+        return;
+      }
+      const meta = JSON.parse(Buffer.from(metaHeader, 'base64').toString('utf8')) as Record<string, unknown>;
+      const platform = String(meta.platform || '').trim().toLowerCase();
+      const packageType = String(meta.package_type || '').trim().toLowerCase();
+      const version = String(meta.version || '1.0.0').trim().slice(0, 32);
+      const channel = meta.channel === 'Beta' ? 'Beta' : 'Stable';
+      const releaseDate = String(meta.release_date || eatToday()).trim().slice(0, 20);
+      const minOs = String(meta.min_os_version || '').trim().slice(0, 100);
+      const architecture = String(meta.architecture || 'Universal').trim().slice(0, 64);
+      const description = String(meta.description || '').trim().slice(0, 1000);
+      const changelog = String(meta.changelog || '').trim().slice(0, 2000);
+      const permissionsJson = Array.isArray(meta.permissions)
+        ? JSON.stringify(meta.permissions.map((p) => String(p).slice(0, 120)).slice(0, 30))
+        : typeof meta.permissions_json === 'string'
+          ? meta.permissions_json.slice(0, 2000)
+          : '[]';
+      const originalFileName = path.basename(String(meta.file_name || `sevensunday.${packageType}`).trim());
+      const providedSha256 = String(meta.sha256_checksum || '').trim().toLowerCase();
+      const isLatest = meta.is_latest ? 1 : 0;
+      const isRecommended = meta.is_recommended ? 1 : 0;
+      const isPublished = meta.is_published !== false ? 1 : 0;
+      const isEnabled = meta.is_enabled !== false ? 1 : 0;
+
+      if (!VALID_APP_PLATFORMS.has(platform) || !VALID_PACKAGE_TYPES.has(packageType)) {
+        res.status(400).json({ error: 'Invalid platform or package_type.' });
+        return;
+      }
+      if (platform === 'ios' && packageType === 'apk') {
+        res.status(400).json({ error: 'APK packages cannot be uploaded for iPhone/iPad.' });
+        return;
+      }
+
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const validation = validateUploadedPackageBinary(packageType, originalFileName, buf);
+      if (!validation.ok) {
+        res.status(400).json({ error: validation.error });
+        return;
+      }
+
+      const computedSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      if (providedSha256 && !/^[a-f0-9]{64}$/.test(providedSha256)) {
+        res.status(400).json({ error: 'Provided SHA-256 checksum must be a 64-character hex string.' });
+        return;
+      }
+      if (providedSha256 && providedSha256 !== computedSha256) {
+        res.status(400).json({
+          error: `SHA-256 integrity mismatch! Uploaded file hash (${computedSha256}) does not match supplied checksum.`,
+        });
+        return;
+      }
+
+      const safeStoredName = `ss-${platform}-${packageType}-${version.replace(/[^a-zA-Z0-9._-]/g, '_')}-${crypto
+        .randomBytes(6)
+        .toString('hex')}${validation.ext}`;
+      const targetPath = path.resolve(APP_RELEASES_DIR, safeStoredName);
+      if (!targetPath.startsWith(path.resolve(APP_RELEASES_DIR) + path.sep)) {
+        res.status(400).json({ error: 'Invalid storage path.' });
+        return;
+      }
+      fs.writeFileSync(targetPath, buf);
+
+      const now = new Date().toISOString();
+      if (isLatest) {
+        db.prepare('UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND package_type = ? AND channel = ?').run(
+          platform,
+          packageType,
+          channel
+        );
+      }
+      if (isRecommended) {
+        db.prepare('UPDATE app_releases SET is_recommended = 0 WHERE platform = ?').run(platform);
+      }
+
+      const sizeBytes = buf.length;
+      const sizeLabel = String(meta.file_size_label || '').trim() || formatFileSizeLabel(sizeBytes);
+      const info = db
+        .prepare(
+          `INSERT INTO app_releases (
+            platform, package_type, version, channel, release_date, min_os_version, architecture,
+            description, changelog, permissions_json, file_name, file_storage_path, download_url,
+            store_url, testflight_url, file_size_bytes, file_size_label, sha256_checksum,
+            security_verified, is_latest, is_recommended, is_published, is_enabled, uploaded_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          platform,
+          packageType,
+          version,
+          channel,
+          releaseDate,
+          minOs,
+          architecture,
+          description,
+          changelog,
+          permissionsJson,
+          originalFileName,
+          safeStoredName,
+          sizeBytes,
+          sizeLabel,
+          computedSha256,
+          isLatest,
+          isRecommended,
+          isPublished,
+          isEnabled,
+          req.authUser?.email || 'Admin',
+          now,
+          now
+        );
+
+      const created = db
+        .prepare('SELECT * FROM app_releases WHERE id = ?')
+        .get(info.lastInsertRowid) as Record<string, unknown>;
+      logAudit(req, 'UPLOAD', 'App Downloads', `Uploaded ${platform}/${packageType} v${version} (${sizeLabel}, SHA256=${computedSha256.slice(0, 12)}...)`);
+      res.status(201).json(sanitizeReleaseForPublic(created));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to upload application package' });
+    }
+  }
+);
+
+app.post('/api/admin/app-releases', (req: AuthedRequest, res) => {
+  const b = (req.body || {}) as Record<string, unknown>;
+  const platform = String(b.platform || '').trim().toLowerCase();
+  const packageType = String(b.package_type || '').trim().toLowerCase();
+  const version = String(b.version || '1.0.0').trim().slice(0, 32);
+  const channel = b.channel === 'Beta' ? 'Beta' : 'Stable';
+  const releaseDate = String(b.release_date || eatToday()).trim().slice(0, 20);
+  const minOs = String(b.min_os_version || '').trim().slice(0, 100);
+  const architecture = String(b.architecture || 'Universal').trim().slice(0, 64);
+  const description = String(b.description || '').trim().slice(0, 1000);
+  const changelog = String(b.changelog || '').trim().slice(0, 2000);
+  const storeUrl = String(b.store_url || '').trim().slice(0, 500);
+  const testflightUrl = String(b.testflight_url || '').trim().slice(0, 500);
+  const sha256Checksum = String(b.sha256_checksum || '').trim().toLowerCase().slice(0, 64);
+  const fileSizeLabel = String(b.file_size_label || '').trim().slice(0, 40);
+  const permissionsJson = Array.isArray(b.permissions)
+    ? JSON.stringify(b.permissions.map((p) => String(p).slice(0, 120)).slice(0, 30))
+    : typeof b.permissions_json === 'string'
+      ? b.permissions_json.slice(0, 2000)
+      : '[]';
+
+  if (!VALID_APP_PLATFORMS.has(platform) || !VALID_PACKAGE_TYPES.has(packageType)) {
+    res.status(400).json({ error: 'Invalid platform or package_type.' });
+    return;
+  }
+  if (platform === 'ios' && packageType === 'apk') {
+    res.status(400).json({ error: 'APK packages cannot be created for iPhone/iPad.' });
+    return;
+  }
+  if (!isValidHttpUrlOrEmpty(storeUrl) || !isValidHttpUrlOrEmpty(testflightUrl)) {
+    res.status(400).json({ error: 'Store and TestFlight URLs must be valid http(s) URLs.' });
+    return;
+  }
+  if (!storeUrl && !testflightUrl && packageType !== 'pwa' && packageType !== 'web') {
+    res.status(400).json({ error: 'Provide an official Store/TestFlight URL or upload a real package binary.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const isLatest = b.is_latest ? 1 : 0;
+  const isRecommended = b.is_recommended ? 1 : 0;
+  const isPublished = b.is_published !== false ? 1 : 0;
+  const isEnabled = b.is_enabled !== false ? 1 : 0;
+
+  if (isLatest) {
+    db.prepare('UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND package_type = ? AND channel = ?').run(
+      platform,
+      packageType,
+      channel
+    );
+  }
+  if (isRecommended) {
+    db.prepare('UPDATE app_releases SET is_recommended = 0 WHERE platform = ?').run(platform);
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO app_releases (
+        platform, package_type, version, channel, release_date, min_os_version, architecture,
+        description, changelog, permissions_json, file_name, file_storage_path, download_url,
+        store_url, testflight_url, file_size_bytes, file_size_label, sha256_checksum,
+        security_verified, is_latest, is_recommended, is_published, is_enabled, uploaded_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?, 0, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      platform,
+      packageType,
+      version,
+      channel,
+      releaseDate,
+      minOs,
+      architecture,
+      description,
+      changelog,
+      permissionsJson,
+      storeUrl,
+      testflightUrl,
+      fileSizeLabel,
+      sha256Checksum,
+      isLatest,
+      isRecommended,
+      isPublished,
+      isEnabled,
+      req.authUser?.email || 'Admin',
+      now,
+      now
+    );
+
+  const created = db
+    .prepare('SELECT * FROM app_releases WHERE id = ?')
+    .get(info.lastInsertRowid) as Record<string, unknown>;
+  logAudit(req, 'CREATE', 'App Downloads', `Added ${platform}/${packageType} v${version} (${channel})`);
+  res.status(201).json(sanitizeReleaseForPublic(created));
+});
+
+app.put('/api/admin/app-releases/:id', (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Release record not found.' });
+    return;
+  }
+  const b = (req.body || {}) as Record<string, unknown>;
+  const version = b.version !== undefined ? String(b.version).trim().slice(0, 32) : String(existing.version);
+  const channel = b.channel === 'Beta' ? 'Beta' : b.channel === 'Stable' ? 'Stable' : String(existing.channel);
+  const releaseDate = b.release_date !== undefined ? String(b.release_date).trim().slice(0, 20) : String(existing.release_date);
+  const minOs = b.min_os_version !== undefined ? String(b.min_os_version).trim().slice(0, 100) : String(existing.min_os_version);
+  const architecture = b.architecture !== undefined ? String(b.architecture).trim().slice(0, 64) : String(existing.architecture);
+  const description = b.description !== undefined ? String(b.description).trim().slice(0, 1000) : String(existing.description);
+  const changelog = b.changelog !== undefined ? String(b.changelog).trim().slice(0, 2000) : String(existing.changelog);
+  const storeUrl = b.store_url !== undefined ? String(b.store_url).trim().slice(0, 500) : String(existing.store_url);
+  const testflightUrl = b.testflight_url !== undefined ? String(b.testflight_url).trim().slice(0, 500) : String(existing.testflight_url);
+  const fileSizeLabel = b.file_size_label !== undefined ? String(b.file_size_label).trim().slice(0, 40) : String(existing.file_size_label);
+  const sha256Checksum = b.sha256_checksum !== undefined ? String(b.sha256_checksum).trim().toLowerCase().slice(0, 64) : String(existing.sha256_checksum);
+  const permissionsJson = b.permissions_json !== undefined ? String(b.permissions_json).slice(0, 2000) : String(existing.permissions_json || '[]');
+  const isLatest = b.is_latest !== undefined ? (b.is_latest ? 1 : 0) : Number(existing.is_latest || 0);
+  const isRecommended = b.is_recommended !== undefined ? (b.is_recommended ? 1 : 0) : Number(existing.is_recommended || 0);
+  const isPublished = b.is_published !== undefined ? (b.is_published ? 1 : 0) : Number(existing.is_published || 0);
+  const isEnabled = b.is_enabled !== undefined ? (b.is_enabled ? 1 : 0) : Number(existing.is_enabled || 0);
+
+  if (!isValidHttpUrlOrEmpty(storeUrl) || !isValidHttpUrlOrEmpty(testflightUrl)) {
+    res.status(400).json({ error: 'Store and TestFlight URLs must be valid http(s) URLs.' });
+    return;
+  }
+
+  if (isLatest) {
+    db.prepare('UPDATE app_releases SET is_latest = 0 WHERE platform = ? AND package_type = ? AND channel = ? AND id != ?').run(
+      String(existing.platform),
+      String(existing.package_type),
+      channel,
+      id
+    );
+  }
+  if (isRecommended) {
+    db.prepare('UPDATE app_releases SET is_recommended = 0 WHERE platform = ? AND id != ?').run(
+      String(existing.platform),
+      id
+    );
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE app_releases SET
+      version = ?, channel = ?, release_date = ?, min_os_version = ?, architecture = ?,
+      description = ?, changelog = ?, permissions_json = ?, store_url = ?, testflight_url = ?,
+      file_size_label = ?, sha256_checksum = ?, is_latest = ?, is_recommended = ?,
+      is_published = ?, is_enabled = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    version,
+    channel,
+    releaseDate,
+    minOs,
+    architecture,
+    description,
+    changelog,
+    permissionsJson,
+    storeUrl,
+    testflightUrl,
+    fileSizeLabel,
+    sha256Checksum,
+    isLatest,
+    isRecommended,
+    isPublished,
+    isEnabled,
+    now,
+    id
+  );
+
+  const updated = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id) as Record<string, unknown>;
+  logAudit(req, 'UPDATE', 'App Downloads', `Updated release #${id} (${existing.platform}/${existing.package_type} v${version})`);
+  res.json(sanitizeReleaseForPublic(updated));
+});
+
+app.delete('/api/admin/app-releases/:id', (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Release record not found.' });
+    return;
+  }
+  const relStorageName = path.basename(String(existing.file_storage_path || '').trim());
+  if (relStorageName) {
+    const resolved = path.resolve(APP_RELEASES_DIR, relStorageName);
+    if (resolved.startsWith(path.resolve(APP_RELEASES_DIR) + path.sep) && fs.existsSync(resolved)) {
+      try {
+        fs.unlinkSync(resolved);
+      } catch {
+        // ignore missing disk file
+      }
+    }
+  }
+  db.prepare('DELETE FROM app_releases WHERE id = ?').run(id);
+  logAudit(req, 'DELETE', 'App Downloads', `Deleted release #${id} (${existing.platform}/${existing.package_type} v${existing.version})`);
+  res.json({ ok: true });
+});
+
+app.put('/api/admin/app-platforms/:platform', (req: AuthedRequest, res) => {
+  const platform = String(req.params.platform || '').trim().toLowerCase();
+  if (!VALID_APP_PLATFORMS.has(platform)) {
+    res.status(400).json({ error: 'Invalid platform ID.' });
+    return;
+  }
+  const b = (req.body || {}) as Record<string, unknown>;
+  const existing = db.prepare('SELECT * FROM app_platforms WHERE platform = ?').get(platform) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Platform not found.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE app_platforms SET
+      min_os_version = ?, system_requirements = ?, is_enabled = ?, recommended_method = ?, updated_at = ?
+     WHERE platform = ?`
+  ).run(
+    b.min_os_version !== undefined ? String(b.min_os_version).slice(0, 120) : String(existing.min_os_version),
+    b.system_requirements !== undefined ? String(b.system_requirements).slice(0, 300) : String(existing.system_requirements),
+    b.is_enabled !== undefined ? (b.is_enabled ? 1 : 0) : Number(existing.is_enabled),
+    b.recommended_method !== undefined ? String(b.recommended_method).slice(0, 120) : String(existing.recommended_method),
+    now,
+    platform
+  );
+
+  if (Array.isArray(b.guide_steps) || typeof b.guide_notes === 'string') {
+    const gExisting = db.prepare('SELECT * FROM app_installation_guides WHERE platform = ?').get(platform) as Record<string, unknown> | undefined;
+    if (gExisting) {
+      db.prepare('UPDATE app_installation_guides SET steps_json = ?, notes = ?, updated_at = ? WHERE platform = ?').run(
+        Array.isArray(b.guide_steps)
+          ? JSON.stringify(b.guide_steps.map((s) => String(s).slice(0, 400)).slice(0, 12))
+          : String(gExisting.steps_json),
+        typeof b.guide_notes === 'string' ? b.guide_notes.slice(0, 500) : String(gExisting.notes),
+        now,
+        platform
+      );
+    }
+  }
+  const updated = db.prepare('SELECT * FROM app_platforms WHERE platform = ?').get(platform);
+  res.json(updated);
+});
+
+app.post('/api/admin/app-notifications', (req: AuthedRequest, res) => {
+  const b = (req.body || {}) as Record<string, unknown>;
+  const version = String(b.version || '1.0.0').trim().slice(0, 32);
+  const channel = b.channel === 'Beta' ? 'Beta' : 'Stable';
+  const platform = String(b.platform || 'all').trim().toLowerCase();
+  const title = String(b.title || '').trim().slice(0, 160);
+  const message = String(b.message || '').trim().slice(0, 600);
+  if (!title || !message) {
+    res.status(400).json({ error: 'Announcement title and message are required.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO app_update_notifications (version, channel, platform, title, message, is_active, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?)`
+    )
+    .run(version, channel, platform === 'all' || VALID_APP_PLATFORMS.has(platform) ? platform : 'all', title, message, req.authUser?.email || 'Admin', now);
+  const created = db.prepare('SELECT * FROM app_update_notifications WHERE id = ?').get(info.lastInsertRowid);
+  res.status(201).json(created);
+});
+
+app.delete('/api/admin/app-notifications/:id', (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM app_update_notifications WHERE id = ?').run(id);
   res.json({ ok: true });
 });
 
