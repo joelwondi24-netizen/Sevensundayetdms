@@ -43,11 +43,50 @@ interface SecretaryModuleProps {
   onRefreshDashboard: () => void;
 }
 
+const SECRETARY_DRAFT_KEY = 'ss_etms_draft_secretary_v1';
+
+const DEFAULT_SECRETARY_FORM = {
+  doc_number: '',
+  title: '',
+  category: 'Employee Letter',
+  department: 'Secretary & Admin',
+  issued_by: 'Tigist Haile (Corporate Secretary)',
+  issue_date: new Date().toISOString().slice(0, 10),
+  confidentiality: 'Internal' as CompanyDocument['confidentiality'],
+  status: 'Issued' as CompanyDocument['status'],
+  language: 'en' as AppLang,
+  content: '',
+  translated_content: '',
+};
+
+function loadSecretaryDraft(): { editingId: number | null; form: typeof DEFAULT_SECRETARY_FORM } | null {
+  try {
+    const raw = localStorage.getItem(SECRETARY_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      editingId?: number | null;
+      form?: Partial<typeof DEFAULT_SECRETARY_FORM>;
+    };
+    if (!parsed || !parsed.form) return null;
+    const merged = { ...DEFAULT_SECRETARY_FORM, ...parsed.form };
+    const hasContent =
+      parsed.editingId !== null ||
+      Boolean(merged.title || merged.content || merged.translated_content || merged.doc_number);
+    if (!hasContent) return null;
+    return {
+      editingId: typeof parsed.editingId === 'number' ? parsed.editingId : null,
+      form: merged,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const SecretaryModule: React.FC<SecretaryModuleProps> = ({ company, onRefreshDashboard }) => {
   const { translateText } = useI18n();
   const [docs, setDocs] = useState<CompanyDocument[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<CompanyDocument | null>(null);
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(() => loadSecretaryDraft()?.editingId ?? null);
   const [search, setSearch] = useState('');
   const [targetLang, setTargetLang] = useState<AppLang>('am');
   const [translatingDraft, setTranslatingDraft] = useState(false);
@@ -56,21 +95,24 @@ export const SecretaryModule: React.FC<SecretaryModuleProps> = ({ company, onRef
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const emptyForm = {
-    doc_number: '',
-    title: '',
-    category: 'Employee Letter',
-    department: 'Secretary & Admin',
-    issued_by: 'Tigist Haile (Corporate Secretary)',
-    issue_date: new Date().toISOString().slice(0, 10),
-    confidentiality: 'Internal' as CompanyDocument['confidentiality'],
-    status: 'Issued' as CompanyDocument['status'],
-    language: 'en' as AppLang,
-    content: '',
-    translated_content: '',
-  };
+  const emptyForm = DEFAULT_SECRETARY_FORM;
 
-  const [form, setForm] = useState(emptyForm);
+  const [form, setForm] = useState(() => loadSecretaryDraft()?.form ?? DEFAULT_SECRETARY_FORM);
+
+  useEffect(() => {
+    const hasContent =
+      editingId !== null ||
+      Boolean(form.title || form.content || form.translated_content || form.doc_number);
+    try {
+      if (!hasContent) {
+        localStorage.removeItem(SECRETARY_DRAFT_KEY);
+      } else {
+        localStorage.setItem(SECRETARY_DRAFT_KEY, JSON.stringify({ editingId, form }));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [editingId, form]);
 
   const loadDocs = async () => {
     try {
@@ -129,12 +171,22 @@ export const SecretaryModule: React.FC<SecretaryModuleProps> = ({ company, onRef
         setSelectedDoc(updated);
         setEditingId(null);
         setForm(emptyForm);
+        try {
+          localStorage.removeItem(SECRETARY_DRAFT_KEY);
+        } catch {
+          // ignore
+        }
         setNotice(`Saved changes to ${updated.doc_number}.`);
       } else {
         const created = await api.post<CompanyDocument>('/api/documents', form);
         setDocs((prev) => [created, ...prev]);
         setSelectedDoc(created);
         setForm(emptyForm);
+        try {
+          localStorage.removeItem(SECRETARY_DRAFT_KEY);
+        } catch {
+          // ignore
+        }
         setNotice(`Saved and issued document ${created.doc_number}.`);
       }
       onRefreshDashboard();
@@ -377,6 +429,11 @@ export const SecretaryModule: React.FC<SecretaryModuleProps> = ({ company, onRef
                 onClick={() => {
                   setEditingId(null);
                   setForm(emptyForm);
+                  try {
+                    localStorage.removeItem(SECRETARY_DRAFT_KEY);
+                  } catch {
+                    // ignore
+                  }
                 }}
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-[#172033] bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
               >

@@ -409,6 +409,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
   });
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [clearedAssets, setClearedAssets] = useState<{ logo?: boolean; stamp?: boolean; signature?: boolean }>({});
 
   // Multilingual & Translations Manager state
   const [i18nDefaultLang, setI18nDefaultLang] = useState<string>('en');
@@ -429,6 +430,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     if (settings) {
       setForm(settings);
       setPlatformCfg(parsePlatformConfig(settings.platform_config));
+      setClearedAssets({});
     }
   }, [settings]);
 
@@ -578,9 +580,16 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const updated = await api.put<CompanySettings>('/api/company-settings', nextForm);
+      const payload = {
+        ...nextForm,
+        clear_logo_data: Boolean(clearedAssets.logo && !nextForm.logo_data),
+        clear_stamp_data: Boolean(clearedAssets.stamp && !nextForm.stamp_data),
+        clear_signature_data: Boolean(clearedAssets.signature && !nextForm.signature_data),
+      };
+      const updated = await api.put<CompanySettings>('/api/company-settings', payload);
       setForm(updated);
       setPlatformCfg(parsePlatformConfig(updated.platform_config));
+      setClearedAssets({});
       onSettingsUpdated(updated);
       setNotice(successMessage);
     } catch (err) {
@@ -624,6 +633,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     try {
       const dataUrl = await readFileAsDataUrl(file);
       setForm((prev) => ({ ...prev, [field]: dataUrl }));
+      setClearedAssets((prev) => ({
+        ...prev,
+        ...(field === 'logo_data' ? { logo: false } : {}),
+        ...(field === 'stamp_data' ? { stamp: false } : {}),
+        ...(field === 'signature_data' ? { signature: false } : {}),
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load image asset');
     }
@@ -1732,7 +1747,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   {form.logo_data && (
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, logo_data: '' })}
+                      onClick={() => {
+                        setClearedAssets((prev) => ({ ...prev, logo: true }));
+                        setForm({ ...form, logo_data: '' });
+                      }}
                       className="text-[11px] text-red-600 hover:underline"
                     >
                       Reset Default
@@ -1768,7 +1786,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   {form.stamp_data && (
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, stamp_data: '' })}
+                      onClick={() => {
+                        setClearedAssets((prev) => ({ ...prev, stamp: true }));
+                        setForm({ ...form, stamp_data: '' });
+                      }}
                       className="text-[11px] text-red-600 hover:underline"
                     >
                       Clear
@@ -1807,7 +1828,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   {form.signature_data && (
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, signature_data: '' })}
+                      onClick={() => {
+                        setClearedAssets((prev) => ({ ...prev, signature: true }));
+                        setForm({ ...form, signature_data: '' });
+                      }}
                       className="text-[11px] text-red-600 hover:underline"
                     >
                       Clear

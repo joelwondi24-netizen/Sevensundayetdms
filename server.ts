@@ -178,7 +178,16 @@ function decryptField(stored: string): string {
 const DB_PATH = path.join(DATA_DIR, 'sevensunday.db');
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
+db.pragma('synchronous = FULL');
 db.pragma('foreign_keys = ON');
+
+function checkpointDatabase(mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
+  try {
+    db.pragma(`wal_checkpoint(${mode})`);
+  } catch {
+    // ignore transient checkpoint lock
+  }
+}
 
 // ============================================================================
 // DATABASE SCHEMA
@@ -4249,17 +4258,25 @@ app.get('/api/company-settings', (req: AuthedRequest, res) => {
 
 app.put('/api/company-settings', (req, res) => {
   const tid = getTenantId(req);
-  const b = req.body || {};
+  const b = (req.body || {}) as Record<string, unknown>;
   const now = new Date().toISOString();
   const resolveSmtpPass = (incoming: unknown, existing: unknown) => {
     const val = incoming === undefined ? undefined : String(incoming || '');
     if (val === undefined || val === '********') return String(existing || '');
     return val ? encryptField(val) : '';
   };
+  const resolvePreservedAsset = (incoming: unknown, existing: unknown, explicitClear: unknown) => {
+    if (explicitClear === true) return '';
+    if (typeof incoming === 'string' && incoming.trim()) return incoming;
+    return String(existing || '');
+  };
 
   if (tid === 1) {
     const cur = db.prepare('SELECT * FROM company_settings WHERE id = 1').get() as Record<string, unknown>;
     const encPass = resolveSmtpPass(b.smtp_pass, cur.smtp_pass);
+    const nextLogo = resolvePreservedAsset(b.logo_data, cur.logo_data, b.clear_logo_data);
+    const nextStamp = resolvePreservedAsset(b.stamp_data, cur.stamp_data, b.clear_stamp_data);
+    const nextSig = resolvePreservedAsset(b.signature_data, cur.signature_data, b.clear_signature_data);
     db.prepare(
       `
       UPDATE company_settings SET
@@ -4284,9 +4301,9 @@ app.put('/api/company-settings', (req, res) => {
       b.default_language ?? cur.default_language,
       b.branches ?? cur.branches,
       b.departments ?? cur.departments,
-      b.logo_data ?? cur.logo_data,
-      b.stamp_data ?? cur.stamp_data,
-      b.signature_data ?? cur.signature_data,
+      nextLogo,
+      nextStamp,
+      nextSig,
       b.smtp_host ?? cur.smtp_host,
       Number(b.smtp_port ?? cur.smtp_port) || 587,
       b.smtp_user ?? cur.smtp_user,
@@ -4321,9 +4338,9 @@ app.put('/api/company-settings', (req, res) => {
       b.default_language ?? cur.default_language,
       b.branches ?? cur.branches,
       b.departments ?? cur.departments,
-      b.logo_data ?? cur.logo_data,
-      b.stamp_data ?? cur.stamp_data,
-      b.signature_data ?? cur.signature_data,
+      nextLogo,
+      nextStamp,
+      nextSig,
       b.smtp_host ?? cur.smtp_host,
       Number(b.smtp_port ?? cur.smtp_port) || 587,
       b.smtp_user ?? cur.smtp_user,
@@ -4337,6 +4354,9 @@ app.put('/api/company-settings', (req, res) => {
   } else {
     const cur = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tid) as Record<string, unknown>;
     const encPass = resolveSmtpPass(b.smtp_pass, cur.smtp_pass);
+    const nextLogo = resolvePreservedAsset(b.logo_data, cur.logo_data, b.clear_logo_data);
+    const nextStamp = resolvePreservedAsset(b.stamp_data, cur.stamp_data, b.clear_stamp_data);
+    const nextSig = resolvePreservedAsset(b.signature_data, cur.signature_data, b.clear_signature_data);
     db.prepare(
       `
       UPDATE tenants SET
@@ -4361,9 +4381,9 @@ app.put('/api/company-settings', (req, res) => {
       b.default_language ?? cur.default_language,
       b.branches ?? cur.branches,
       b.departments ?? cur.departments,
-      b.logo_data ?? cur.logo_data,
-      b.stamp_data ?? cur.stamp_data,
-      b.signature_data ?? cur.signature_data,
+      nextLogo,
+      nextStamp,
+      nextSig,
       b.smtp_host ?? cur.smtp_host,
       Number(b.smtp_port ?? cur.smtp_port) || 587,
       b.smtp_user ?? cur.smtp_user,
@@ -4376,6 +4396,7 @@ app.put('/api/company-settings', (req, res) => {
       tid
     );
   }
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'UPDATE', 'Admin', `Updated workspace settings, RBAC & platform config (Tenant #${tid})`, tid);
   broadcastWs('settings:updated', { tenant_id: tid, updated_at: now });
   res.json(buildCompanySettingsForTenant(tid, false));
@@ -4664,8 +4685,36 @@ app.put('/api/employees/:id', (req, res) => {
   if (!requireRole(req, res, SHIFT_DEPT_ADMIN_ROLES, 'updating HR employee records')) return;
   const tid = getTenantId(req);
   const id = Number(req.params.id);
-  const b = req.body || {};
-  const existing = db.prepare('SELECT employee_id FROM employees WHERE id = ? AND tenant_id = ?').get(id, tid) as { employee_id: string } | undefined;
+  const b = (req.body || {}) as Record<string, unknown>;
+  const existing = db.prepare('SELECT * FROM employees WHERE id = ? AND tenant_id = ?').get(id, tid) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee record not found.' });
+    return;
+  }
+
+  const nextFullName = b.full_name !== undefined ? String(b.full_name) : String(existing.full_name || '');
+  const nextDept = b.department !== undefined ? String(b.department || 'Operations') : String(existing.department || 'Operations');
+  const nextPhotoData =
+    b.clear_photo === true
+      ? ''
+      : typeof b.photo_data === 'string' && b.photo_data.trim()
+        ? b.photo_data
+        : String(existing.photo_data || '');
+  const nextEduDocName =
+    b.clear_education_doc === true
+      ? ''
+      : typeof b.education_doc_name === 'string' && b.education_doc_name.trim()
+        ? b.education_doc_name
+        : String(existing.education_doc_name || '');
+  const nextEduDocData =
+    b.clear_education_doc === true
+      ? ''
+      : typeof b.education_doc_data === 'string' && b.education_doc_data.trim()
+        ? b.education_doc_data
+        : String(existing.education_doc_data || '');
+
   const tx = db.transaction(() => {
     db.prepare(
       `
@@ -4677,48 +4726,47 @@ app.put('/api/employees/:id', (req, res) => {
       WHERE id = ? AND tenant_id = ?
     `
     ).run(
-      b.full_name,
-      b.gender || 'Male',
-      b.dob || '',
-      b.phone || '',
-      b.email || '',
-      b.address || '',
-      b.national_id || '',
-      b.emergency_contact || '',
-      b.emergency_contact_phone || '',
-      b.department || 'Operations',
-      b.job_title || 'Staff',
-      b.employment_type || 'Permanent',
-      b.start_date || new Date().toISOString().slice(0, 10),
-      b.contract_expiry || '',
-      Number(b.basic_salary) || 0,
-      b.bank_account || '',
-      b.education || '',
-      b.experience || '',
-      b.photo_data || '',
-      b.education_doc_name || '',
-      b.education_doc_data || '',
+      nextFullName,
+      b.gender ?? existing.gender ?? 'Male',
+      b.dob ?? existing.dob ?? '',
+      b.phone ?? existing.phone ?? '',
+      b.email ?? existing.email ?? '',
+      b.address ?? existing.address ?? '',
+      b.national_id ?? existing.national_id ?? '',
+      b.emergency_contact ?? existing.emergency_contact ?? '',
+      b.emergency_contact_phone ?? existing.emergency_contact_phone ?? '',
+      nextDept,
+      b.job_title ?? existing.job_title ?? 'Staff',
+      b.employment_type ?? existing.employment_type ?? 'Permanent',
+      b.start_date ?? existing.start_date ?? new Date().toISOString().slice(0, 10),
+      b.contract_expiry ?? existing.contract_expiry ?? '',
+      b.basic_salary !== undefined ? Number(b.basic_salary) || 0 : Number(existing.basic_salary || 0),
+      b.bank_account ?? existing.bank_account ?? '',
+      b.education ?? existing.education ?? '',
+      b.experience ?? existing.experience ?? '',
+      nextPhotoData,
+      nextEduDocName,
+      nextEduDocData,
       id,
       tid
     );
     // Automatically synchronize central employee updates across Attendance, Schedules, Payroll, Leaves, Assets, Forms & Dept Managers
-    if (existing?.employee_id) {
-      const code = existing.employee_id;
-      const name = String(b.full_name || '');
-      const dept = String(b.department || 'Operations');
-      db.prepare('UPDATE attendance_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(name, dept, tid, code);
-      db.prepare('UPDATE staff_schedules SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_id = ?').run(name, dept, tid, code);
-      db.prepare('UPDATE staff_schedules SET replacement_employee_name = ? WHERE tenant_id = ? AND replacement_employee_id = ?').run(name, tid, code);
-      db.prepare('UPDATE payroll_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(name, dept, tid, code);
-      db.prepare('UPDATE leaves SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(name, dept, tid, code);
-      db.prepare('UPDATE assets_uniforms SET employee_name = ? WHERE tenant_id = ? AND employee_id = ?').run(name, tid, code);
-      db.prepare('UPDATE company_form_submissions SET employee_name = ?, department_name = ? WHERE tenant_id = ? AND employee_code = ?').run(name, dept, tid, code);
-      db.prepare('UPDATE departments SET manager_name = ? WHERE tenant_id = ? AND manager_employee_id = ?').run(name, tid, code);
+    if (existing.employee_id) {
+      const code = String(existing.employee_id);
+      db.prepare('UPDATE attendance_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
+      db.prepare('UPDATE staff_schedules SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, nextDept, tid, code);
+      db.prepare('UPDATE staff_schedules SET replacement_employee_name = ? WHERE tenant_id = ? AND replacement_employee_id = ?').run(nextFullName, tid, code);
+      db.prepare('UPDATE payroll_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
+      db.prepare('UPDATE leaves SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
+      db.prepare('UPDATE assets_uniforms SET employee_name = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, tid, code);
+      db.prepare('UPDATE company_form_submissions SET employee_name = ?, department_name = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
+      db.prepare('UPDATE departments SET manager_name = ? WHERE tenant_id = ? AND manager_employee_id = ?').run(nextFullName, tid, code);
     }
   });
   tx();
+  checkpointDatabase('PASSIVE');
   const updated = db.prepare('SELECT * FROM employees WHERE id = ? AND tenant_id = ?').get(id, tid);
-  logAudit(req, 'UPDATE', 'HR', `Updated central employee ${b.full_name} & synchronized connected modules`, tid);
+  logAudit(req, 'UPDATE', 'HR', `Updated central employee ${nextFullName} & synchronized connected modules`, tid);
   res.json(updated);
 });
 
@@ -12236,26 +12284,34 @@ app.post('/api/documents', (req, res) => {
 app.put('/api/documents/:id', (req, res) => {
   const tid = getTenantId(req);
   const id = Number(req.params.id);
-  const b = req.body || {};
+  const existing = db.prepare('SELECT * FROM company_documents WHERE id = ? AND tenant_id = ?').get(id, tid) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Document not found.' });
+    return;
+  }
+  const b = (req.body || {}) as Record<string, unknown>;
   db.prepare(
     `
     UPDATE company_documents SET doc_number=?, title=?, category=?, department=?, issued_by=?, issue_date=?, confidentiality=?, status=?, language=?, content=?, translated_content=? WHERE id=? AND tenant_id=?
   `
   ).run(
-    b.doc_number,
-    b.title,
-    b.category,
-    b.department,
-    b.issued_by,
-    b.issue_date,
-    b.confidentiality,
-    b.status,
-    b.language,
-    b.content,
-    b.translated_content || '',
+    b.doc_number ?? existing.doc_number,
+    b.title ?? existing.title,
+    b.category ?? existing.category,
+    b.department ?? existing.department,
+    b.issued_by ?? existing.issued_by,
+    b.issue_date ?? existing.issue_date,
+    b.confidentiality ?? existing.confidentiality,
+    b.status ?? existing.status,
+    b.language ?? existing.language,
+    b.content ?? existing.content,
+    b.translated_content ?? existing.translated_content ?? '',
     id,
     tid
   );
+  checkpointDatabase('PASSIVE');
   res.json(db.prepare('SELECT * FROM company_documents WHERE id = ? AND tenant_id = ?').get(id, tid));
 });
 app.delete('/api/documents/:id', (req, res) => {
@@ -12430,6 +12486,7 @@ app.post('/api/files', (req, res) => {
   });
 
   tx();
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'IMPORT', 'Documents', `Imported ${insertedFiles.length} file(s) into Document Vault`, tid);
   broadcastWs('files:imported', { tid, count: insertedFiles.length });
   res.status(201).json({
@@ -12729,7 +12786,14 @@ app.post('/api/company-forms/submissions', (req, res) => {
 app.put('/api/company-forms/submissions/:id', (req, res) => {
   const tid = getTenantId(req);
   const id = Number(req.params.id);
-  const b = req.body || {};
+  const existing = db.prepare('SELECT * FROM company_form_submissions WHERE id = ? AND tenant_id = ?').get(id, tid) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Form submission not found.' });
+    return;
+  }
+  const b = (req.body || {}) as Record<string, unknown>;
   const now = new Date().toISOString();
   db.prepare(
     `
@@ -12739,23 +12803,24 @@ app.put('/api/company-forms/submissions/:id', (req, res) => {
     WHERE id = ? AND tenant_id = ?
   `
   ).run(
-    b.form_code,
-    b.form_title,
-    b.department_key,
-    b.department_name,
-    b.employee_code || '',
-    b.employee_name || '',
-    b.submission_date,
-    b.reference_no || '',
-    b.status || 'Submitted',
-    b.form_data_json || '{}',
-    b.prepared_by || '',
-    b.checked_by || '',
-    b.approved_by || '',
+    b.form_code ?? existing.form_code,
+    b.form_title ?? existing.form_title,
+    b.department_key ?? existing.department_key,
+    b.department_name ?? existing.department_name,
+    b.employee_code ?? existing.employee_code ?? '',
+    b.employee_name ?? existing.employee_name ?? '',
+    b.submission_date ?? existing.submission_date,
+    b.reference_no ?? existing.reference_no ?? '',
+    b.status ?? existing.status ?? 'Submitted',
+    b.form_data_json ?? existing.form_data_json ?? '{}',
+    b.prepared_by ?? existing.prepared_by ?? '',
+    b.checked_by ?? existing.checked_by ?? '',
+    b.approved_by ?? existing.approved_by ?? '',
     now,
     id,
     tid
   );
+  checkpointDatabase('PASSIVE');
   res.json(db.prepare('SELECT * FROM company_form_submissions WHERE id = ? AND tenant_id = ?').get(id, tid));
 });
 
@@ -15272,6 +15337,8 @@ app.delete('/api/admin/backups/:filename', (req, res) => {
 // ============================================================================
 const ALLOWED_PACKAGE_EXTS: Record<string, string[]> = {
   apk: ['.apk'],
+  ipa: ['.ipa'],
+  mobileconfig: ['.mobileconfig'],
   exe: ['.exe'],
   msix: ['.msix', '.msixbundle'],
   dmg: ['.dmg'],
@@ -15285,6 +15352,8 @@ const VALID_APP_PLATFORMS = new Set(['android', 'ios', 'windows', 'macos', 'linu
 const VALID_PACKAGE_TYPES = new Set([
   'apk',
   'play_store',
+  'ipa',
+  'mobileconfig',
   'app_store',
   'testflight',
   'exe',
@@ -15298,6 +15367,45 @@ const VALID_PACKAGE_TYPES = new Set([
   'pwa',
   'web',
 ]);
+
+function escapeXml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function loadIosWebClipIconBase64(): string {
+  try {
+    const companyRow = db.prepare('SELECT logo_data FROM company_settings WHERE id = 1').get() as
+      | { logo_data?: string }
+      | undefined;
+    const logoData = String(companyRow?.logo_data || '');
+    const pngPrefix = 'data:image/png;base64,';
+    if (logoData.startsWith(pngPrefix) && logoData.length > pngPrefix.length + 32) {
+      return logoData.slice(pngPrefix.length).replace(/\s+/g, '');
+    }
+  } catch {
+    // fallback to public static asset
+  }
+  const candidates = [
+    path.resolve(process.cwd(), 'public', 'apple-touch-icon.png'),
+    path.resolve(process.cwd(), 'public', 'pwa-512x512.png'),
+    path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        return fs.readFileSync(p).toString('base64');
+      }
+    } catch {
+      // try next
+    }
+  }
+  return '';
+}
 
 function formatFileSizeLabel(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -15335,8 +15443,14 @@ function validateUploadedPackageBinary(
   }
 
   // Magic-byte validation for executable / archive installers
-  if ((packageType === 'apk' || packageType === 'msix') && !(buf[0] === 0x50 && buf[1] === 0x4b)) {
+  if ((packageType === 'apk' || packageType === 'ipa' || packageType === 'msix') && !(buf[0] === 0x50 && buf[1] === 0x4b)) {
     return { ok: false, error: `Invalid ${packageType.toUpperCase()} archive signature (expected ZIP/PK header).` };
+  }
+  if (packageType === 'mobileconfig') {
+    const fullHead = buf.subarray(0, Math.min(2048, buf.length)).toString('utf8');
+    if (!fullHead.includes('<plist') || !fullHead.includes('PayloadContent')) {
+      return { ok: false, error: 'Invalid Apple .mobileconfig file (expected XML plist with PayloadContent).' };
+    }
   }
   if (packageType === 'exe' && !(buf[0] === 0x4d && buf[1] === 0x5a)) {
     return { ok: false, error: 'Invalid Windows EXE signature (expected MZ PE header).' };
@@ -15365,6 +15479,9 @@ function sanitizeReleaseForPublic(row: Record<string, unknown>, baseUrl = ''): R
   const copy = { ...row };
   delete copy.file_storage_path;
   copy.download_url = publicDownloadUrl;
+  if (row.platform === 'ios' && row.package_type === 'ipa' && hasStoredFile) {
+    copy.ota_manifest_url = `${baseUrl}/api/app-downloads/ios/packages/${row.id}/manifest.plist`;
+  }
   return copy;
 }
 
@@ -15557,6 +15674,186 @@ app.get('/api/app-downloads/packages/:id/download', (req, res) => {
   res.download(resolved, safeDownloadName);
 });
 
+// Direct real iPhone & iPad Apple Configuration Profile (.mobileconfig WebClip installer)
+app.get('/api/app-downloads/ios/webclip.mobileconfig', (req, res) => {
+  const origin = getRequestPublicOrigin(req);
+  const companyRow = db.prepare('SELECT company_name, brand_name FROM company_settings WHERE id = 1').get() as
+    | { company_name?: string; brand_name?: string }
+    | undefined;
+  const label = String(companyRow?.brand_name || 'Seven Sunday ETMS').trim().slice(0, 40) || 'Seven Sunday ETMS';
+  const orgName =
+    String(companyRow?.company_name || 'Seven Sunday Manufacturing & Trading PLC').trim().slice(0, 80) ||
+    'Seven Sunday Manufacturing & Trading PLC';
+  const iconB64 = loadIosWebClipIconBase64();
+  const hostSlug = String(req.headers['x-forwarded-host'] || req.headers.host || 'sevensunday.local')
+    .split(',')[0]
+    .split(':')[0]
+    .replace(/[^a-zA-Z0-9.-]/g, '-');
+  const rootUuid = crypto
+    .createHash('sha256')
+    .update(`ss-etms-ios-root-${origin}`)
+    .digest('hex')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-4$3-8$4-$5')
+    .toUpperCase();
+  const clipUuid = crypto
+    .createHash('sha256')
+    .update(`ss-etms-ios-webclip-${origin}`)
+    .digest('hex')
+    .replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-4$3-8$4-$5')
+    .toUpperCase();
+
+  const iconEntry = iconB64
+    ? `\n\t\t\t<key>Icon</key>\n\t\t\t<data>${iconB64}</data>`
+    : '';
+
+  const mobileconfigXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>PayloadContent</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>FullScreen</key>
+\t\t\t<true/>${iconEntry}
+\t\t\t<key>IgnoreManifestScope</key>
+\t\t\t<false/>
+\t\t\t<key>IsRemovable</key>
+\t\t\t<true/>
+\t\t\t<key>Label</key>
+\t\t\t<string>${escapeXml(label)}</string>
+\t\t\t<key>PayloadDescription</key>
+\t\t\t<string>Installs ${escapeXml(label)} as a full-screen standalone iPhone &amp; iPad app.</string>
+\t\t\t<key>PayloadDisplayName</key>
+\t\t\t<string>${escapeXml(label)}</string>
+\t\t\t<key>PayloadIdentifier</key>
+\t\t\t<string>com.sevensundayetms.webclip.${escapeXml(hostSlug)}</string>
+\t\t\t<key>PayloadType</key>
+\t\t\t<string>com.apple.webClip.managed</string>
+\t\t\t<key>PayloadUUID</key>
+\t\t\t<string>${clipUuid}</string>
+\t\t\t<key>PayloadVersion</key>
+\t\t\t<integer>1</integer>
+\t\t\t<key>Precomposed</key>
+\t\t\t<true/>
+\t\t\t<key>URL</key>
+\t\t\t<string>${escapeXml(`${origin}/`)}</string>
+\t\t</dict>
+\t</array>
+\t<key>PayloadDescription</key>
+\t<string>Official iPhone &amp; iPad Home Screen installation profile for ${escapeXml(label)}.</string>
+\t<key>PayloadDisplayName</key>
+\t<string>${escapeXml(label)} (iPhone &amp; iPad App)</string>
+\t<key>PayloadIdentifier</key>
+\t<string>com.sevensundayetms.profile.${escapeXml(hostSlug)}</string>
+\t<key>PayloadOrganization</key>
+\t<string>${escapeXml(orgName)}</string>
+\t<key>PayloadRemovalDisallowed</key>
+\t<false/>
+\t<key>PayloadType</key>
+\t<string>Configuration</string>
+\t<key>PayloadUUID</key>
+\t<string>${rootUuid}</string>
+\t<key>PayloadVersion</key>
+\t<integer>1</integer>
+</dict>
+</plist>
+`;
+
+  const today = eatToday();
+  const now = new Date().toISOString();
+  try {
+    db.prepare(
+      `INSERT INTO app_download_analytics (stat_date, platform, package_type, downloads_count, pwa_installs_count, qr_scans_count, updated_at)
+       VALUES (?, 'ios', 'mobileconfig', 1, 0, 0, ?)
+       ON CONFLICT(stat_date, platform, package_type) DO UPDATE SET
+         downloads_count = downloads_count + 1,
+         updated_at = excluded.updated_at`
+    ).run(today, now);
+  } catch {
+    // ignore tracking error
+  }
+
+  res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="SevenSunday-ETMS-iPhone.mobileconfig"');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(mobileconfigXml);
+});
+
+// Over-the-Air Apple manifest.plist for signed iOS/iPadOS .ipa releases (itms-services://)
+app.get('/api/app-downloads/ios/packages/:id/manifest.plist', (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid package ID.' });
+    return;
+  }
+  const rel = db
+    .prepare(
+      `SELECT * FROM app_releases
+       WHERE id = ? AND platform = 'ios' AND package_type = 'ipa' AND is_published = 1 AND is_enabled = 1`
+    )
+    .get(id) as Record<string, unknown> | undefined;
+  if (!rel || !String(rel.file_storage_path || '').trim()) {
+    res.status(404).json({ error: 'Published iOS .ipa package not found.' });
+    return;
+  }
+
+  const origin = getRequestPublicOrigin(req);
+  const ipaUrl = `${origin}/api/app-downloads/packages/${id}/download`;
+  const displayImg = `${origin}/pwa-192x192.png`;
+  const fullImg = `${origin}/pwa-512x512.png`;
+  const version = String(rel.version || '1.0.0').trim();
+
+  const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>items</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>assets</key>
+\t\t\t<array>
+\t\t\t\t<dict>
+\t\t\t\t\t<key>kind</key>
+\t\t\t\t\t<string>software-package</string>
+\t\t\t\t\t<key>url</key>
+\t\t\t\t\t<string>${escapeXml(ipaUrl)}</string>
+\t\t\t\t</dict>
+\t\t\t\t<dict>
+\t\t\t\t\t<key>kind</key>
+\t\t\t\t\t<string>display-image</string>
+\t\t\t\t\t<key>url</key>
+\t\t\t\t\t<string>${escapeXml(displayImg)}</string>
+\t\t\t\t</dict>
+\t\t\t\t<dict>
+\t\t\t\t\t<key>kind</key>
+\t\t\t\t\t<string>full-size-image</string>
+\t\t\t\t\t<key>url</key>
+\t\t\t\t\t<string>${escapeXml(fullImg)}</string>
+\t\t\t\t</dict>
+\t\t\t</array>
+\t\t\t<key>metadata</key>
+\t\t\t<dict>
+\t\t\t\t<key>bundle-identifier</key>
+\t\t\t\t<string>com.sevensundayetms.app</string>
+\t\t\t\t<key>bundle-version</key>
+\t\t\t\t<string>${escapeXml(version)}</string>
+\t\t\t\t<key>kind</key>
+\t\t\t\t<string>software</string>
+\t\t\t\t<key>platform-identifier</key>
+\t\t\t\t<string>com.apple.platform.iphoneos</string>
+\t\t\t\t<key>title</key>
+\t\t\t\t<string>Seven Sunday ETMS</string>
+\t\t\t</dict>
+\t\t</dict>
+\t</array>
+</dict>
+</plist>
+`;
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(manifestXml);
+});
+
 app.get('/api/admin/app-releases', (req, res) => {
   const origin = getRequestPublicOrigin(req);
   const platforms = db.prepare('SELECT * FROM app_platforms ORDER BY platform ASC').all();
@@ -15717,6 +16014,7 @@ app.post(
           now
         );
 
+      checkpointDatabase('PASSIVE');
       const created = db
         .prepare('SELECT * FROM app_releases WHERE id = ?')
         .get(info.lastInsertRowid) as Record<string, unknown>;
@@ -15840,8 +16138,16 @@ app.put('/api/admin/app-releases/:id', (req: AuthedRequest, res) => {
   const changelog = b.changelog !== undefined ? String(b.changelog).trim().slice(0, 2000) : String(existing.changelog);
   const storeUrl = b.store_url !== undefined ? String(b.store_url).trim().slice(0, 500) : String(existing.store_url);
   const testflightUrl = b.testflight_url !== undefined ? String(b.testflight_url).trim().slice(0, 500) : String(existing.testflight_url);
-  const fileSizeLabel = b.file_size_label !== undefined ? String(b.file_size_label).trim().slice(0, 40) : String(existing.file_size_label);
-  const sha256Checksum = b.sha256_checksum !== undefined ? String(b.sha256_checksum).trim().toLowerCase().slice(0, 64) : String(existing.sha256_checksum);
+  const hasStoredFile = Boolean(existing.file_storage_path && String(existing.file_storage_path).trim());
+  const fileSizeLabel =
+    typeof b.file_size_label === 'string' && b.file_size_label.trim()
+      ? b.file_size_label.trim().slice(0, 40)
+      : String(existing.file_size_label || '');
+  const sha256Checksum = hasStoredFile
+    ? String(existing.sha256_checksum || '')
+    : typeof b.sha256_checksum === 'string' && b.sha256_checksum.trim()
+      ? b.sha256_checksum.trim().toLowerCase().slice(0, 64)
+      : String(existing.sha256_checksum || '');
   const permissionsJson = b.permissions_json !== undefined ? String(b.permissions_json).slice(0, 2000) : String(existing.permissions_json || '[]');
   const isLatest = b.is_latest !== undefined ? (b.is_latest ? 1 : 0) : Number(existing.is_latest || 0);
   const isRecommended = b.is_recommended !== undefined ? (b.is_recommended ? 1 : 0) : Number(existing.is_recommended || 0);
@@ -15897,6 +16203,7 @@ app.put('/api/admin/app-releases/:id', (req: AuthedRequest, res) => {
     id
   );
 
+  checkpointDatabase('PASSIVE');
   const updated = db.prepare('SELECT * FROM app_releases WHERE id = ?').get(id) as Record<string, unknown>;
   logAudit(req, 'UPDATE', 'App Downloads', `Updated release #${id} (${existing.platform}/${existing.package_type} v${version})`);
   res.json(sanitizeReleaseForPublic(updated));
@@ -16051,6 +16358,20 @@ async function startServer() {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Seven Sunday ETMS server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Received ${signal}; flushing SQLite WAL & shutting down cleanly...`);
+    checkpointDatabase('TRUNCATE');
+    try {
+      db.close();
+    } catch {
+      // ignore close error
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

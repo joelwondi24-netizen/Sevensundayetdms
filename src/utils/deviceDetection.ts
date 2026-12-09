@@ -114,7 +114,8 @@ export function detectVisitorDevice(): SmartDeviceProfile {
       isMobileOrTablet: true,
       supportsBeforeInstallPromptLikely: false,
       recommendedHeadline: `Recommended for ${label}`,
-      recommendedDetail: 'Install from the App Store / TestFlight when published, or tap Share → Add to Home Screen in Safari.',
+      recommendedDetail:
+        'Download the direct iPhone App Profile (.mobileconfig), install Over-the-Air (.ipa) or App Store when published, or tap Share → Add to Home Screen in Safari.',
     };
   }
 

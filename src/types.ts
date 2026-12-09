@@ -1329,6 +1329,8 @@ export type AppPlatformId = 'android' | 'ios' | 'windows' | 'macos' | 'linux' | 
 export type AppPackageType =
   | 'apk'
   | 'play_store'
+  | 'ipa'
+  | 'mobileconfig'
   | 'app_store'
   | 'testflight'
   | 'exe'
@@ -1366,6 +1368,7 @@ export interface AppReleaseRecord {
   permissions_json: string;
   file_name: string;
   download_url: string;
+  ota_manifest_url?: string;
   store_url: string;
   testflight_url: string;
   file_size_bytes: number;

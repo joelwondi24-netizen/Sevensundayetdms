@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   Check,
@@ -141,6 +141,8 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const skipNextResetRef = useRef<boolean>(false);
+  const draftLoadedRef = useRef<boolean>(false);
 
   const logoSrc =
     company?.logo_data && company.logo_data.startsWith('data:')
@@ -205,8 +207,87 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
   };
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem('ss_etms_draft_company_forms_v1');
+      if (raw) {
+        const d = JSON.parse(raw) as Record<string, unknown>;
+        if (d && typeof d.selectedFormCode === 'string') {
+          skipNextResetRef.current = true;
+          setSelectedFormCode(d.selectedFormCode);
+          if (typeof d.activeDeptKey === 'string') setActiveDeptKey(d.activeDeptKey);
+          if (typeof d.editingSubId === 'number') setEditingSubId(d.editingSubId);
+          if (typeof d.editingSubNumber === 'string') setEditingSubNumber(d.editingSubNumber);
+          if (typeof d.formTitleOverride === 'string') setFormTitleOverride(d.formTitleOverride);
+          if (typeof d.employeeCode === 'string') setEmployeeCode(d.employeeCode);
+          if (typeof d.employeeName === 'string') setEmployeeName(d.employeeName);
+          if (typeof d.submissionDate === 'string') setSubmissionDate(d.submissionDate);
+          if (typeof d.referenceNo === 'string') setReferenceNo(d.referenceNo);
+          if (typeof d.remarks === 'string') setRemarks(d.remarks);
+          if (d.fieldValues && typeof d.fieldValues === 'object') {
+            setFieldValues(d.fieldValues as Record<string, string>);
+          }
+          if (Array.isArray(d.tableColumns)) setTableColumns(d.tableColumns as string[]);
+          if (Array.isArray(d.tableRows)) setTableRows(d.tableRows as string[][]);
+          if (Array.isArray(d.evaluationRows)) setEvaluationRows(d.evaluationRows as StaffEvaluationRow[]);
+        }
+      }
+    } catch {
+      // ignore corrupted draft
+    } finally {
+      draftLoadedRef.current = true;
+    }
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!draftLoadedRef.current) return;
+    const hasFieldText = Object.values(fieldValues).some((v) => String(v || '').trim().length > 0);
+    const hasRowText = tableRows.some((r) => r.some((c) => String(c || '').trim().length > 0));
+    const hasContent =
+      editingSubId !== null || hasFieldText || hasRowText || Boolean(remarks.trim()) || Boolean(referenceNo.trim());
+    try {
+      if (!hasContent) {
+        localStorage.removeItem('ss_etms_draft_company_forms_v1');
+      } else {
+        localStorage.setItem(
+          'ss_etms_draft_company_forms_v1',
+          JSON.stringify({
+            selectedFormCode,
+            activeDeptKey,
+            editingSubId,
+            editingSubNumber,
+            formTitleOverride,
+            employeeCode,
+            employeeName,
+            submissionDate,
+            referenceNo,
+            remarks,
+            fieldValues,
+            tableColumns,
+            tableRows,
+            evaluationRows,
+          })
+        );
+      }
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    selectedFormCode,
+    activeDeptKey,
+    editingSubId,
+    editingSubNumber,
+    formTitleOverride,
+    employeeCode,
+    employeeName,
+    submissionDate,
+    referenceNo,
+    remarks,
+    fieldValues,
+    tableColumns,
+    tableRows,
+    evaluationRows,
+  ]);
 
   useEffect(() => {
     const onOpenForm = (evt: Event) => {
@@ -214,6 +295,7 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
       if (!code) return;
       const found = ALL_COMPANY_FORMS.find((f) => f.code === code);
       if (found) {
+        skipNextResetRef.current = false;
         setSelectedFormCode(found.code);
         setActiveDeptKey(found.departmentKey);
         const emp = employees.find((e) => e.employee_id === employeeCode) || employees[0];
@@ -259,6 +341,16 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
   };
 
   useEffect(() => {
+    if (skipNextResetRef.current) {
+      // Keep restored user draft intact when templates load asynchronously
+      const override = templateMap.get(resolvedForm.code);
+      setTplTitle(resolvedForm.name);
+      setTplSubtitle(override?.subtitle || resolvedForm.departmentName);
+      setTplDefaultNotes(override?.default_notes || '');
+      setTplFields(resolvedForm.fields.map((f) => ({ ...f })));
+      setTplColumns([...resolvedForm.defaultColumns]);
+      return;
+    }
     if (editingSubId === null) {
       const emp = employees.find((e) => e.employee_id === employeeCode) || employees[0];
       initializeFreshForm(resolvedForm, emp);
@@ -266,6 +358,7 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
   }, [selectedFormCode, templates]);
 
   const handleSelectCatalogForm = (form: CompanyFormDef) => {
+    skipNextResetRef.current = false;
     setSelectedFormCode(form.code);
     setActiveDeptKey(form.departmentKey);
     const emp = employees.find((e) => e.employee_id === employeeCode) || employees[0];
@@ -596,6 +689,11 @@ export const CompanyFormsModule: React.FC<CompanyFormsModuleProps> = ({
         setNotice(`Created and saved ${saved.submission_number} (${saved.form_title}).`);
       }
       setPreviewSubmission(saved);
+      try {
+        localStorage.removeItem('ss_etms_draft_company_forms_v1');
+      } catch {
+        // ignore
+      }
       if (openPreview) setWorkspaceTab('preview');
       onRefreshDashboard();
     } catch (err) {

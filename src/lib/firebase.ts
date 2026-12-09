@@ -212,19 +212,17 @@ export function handleFirestoreError(
 
 let connectionTested = false;
 
-export async function testConnection(): Promise<void> {
-  if (connectionTested) return;
+export async function testConnection(): Promise<boolean> {
+  if (connectionTested) return true;
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+    return true;
+  } catch {
+    // Primary persistence runs on the local SQLite server; Firestore is optional/locked by default rules.
+    return false;
   }
 }
-
-void testConnection();
 
 export async function signInWithCorporateGooglePopup(): Promise<{
   credential: UserCredential;

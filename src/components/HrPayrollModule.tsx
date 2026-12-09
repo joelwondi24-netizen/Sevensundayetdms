@@ -94,6 +94,55 @@ function round2(v: number): number {
   return Number((Number(v) || 0).toFixed(2));
 }
 
+const HR_EMP_DRAFT_KEY = 'ss_etms_draft_hr_emp_v1';
+
+const DEFAULT_EMP_FORM = {
+  full_name: '',
+  gender: 'Male',
+  dob: '',
+  phone: '',
+  email: '',
+  address: '',
+  national_id: '',
+  emergency_contact: '',
+  emergency_contact_phone: '',
+  department: 'Operations',
+  job_title: '',
+  employment_type: 'Permanent' as EmployeeProfile['employment_type'],
+  start_date: new Date().toISOString().slice(0, 10),
+  contract_expiry: '',
+  basic_salary: '18000',
+  bank_account: '',
+  education: '',
+  experience: '',
+  photo_data: '',
+  education_doc_name: '',
+  education_doc_data: '',
+};
+
+function loadHrEmpDraft(): { editingEmpId: number | null; empForm: typeof DEFAULT_EMP_FORM } | null {
+  try {
+    const raw = localStorage.getItem(HR_EMP_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      editingEmpId?: number | null;
+      empForm?: Partial<typeof DEFAULT_EMP_FORM>;
+    };
+    if (!parsed || !parsed.empForm) return null;
+    const f = { ...DEFAULT_EMP_FORM, ...parsed.empForm };
+    const hasContent =
+      parsed.editingEmpId !== null ||
+      Boolean(f.full_name || f.phone || f.email || f.national_id || f.job_title || f.photo_data || f.education_doc_data);
+    if (!hasContent) return null;
+    return {
+      editingEmpId: typeof parsed.editingEmpId === 'number' ? parsed.editingEmpId : null,
+      empForm: f,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
   mode,
   currency,
@@ -124,7 +173,7 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
   ]);
 
   const [selectedEmpCard, setSelectedEmpCard] = useState<EmployeeProfile | null>(null);
-  const [editingEmpId, setEditingEmpId] = useState<number | null>(null);
+  const [editingEmpId, setEditingEmpId] = useState<number | null>(() => loadHrEmpDraft()?.editingEmpId ?? null);
   const [enrolledEmpIds, setEnrolledEmpIds] = useState<Set<string>>(new Set());
   const [fpModalState, setFpModalState] = useState<{ emp: EmployeeProfile; isNew: boolean } | null>(null);
   const [hrPreviewMode, setHrPreviewMode] = useState<'id-card' | 'registration-sheet'>('id-card');
@@ -164,31 +213,45 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const emptyEmpForm = {
-    full_name: '',
-    gender: 'Male',
-    dob: '',
-    phone: '',
-    email: '',
-    address: '',
-    national_id: '',
-    emergency_contact: '',
-    emergency_contact_phone: '',
-    department: 'Operations',
-    job_title: '',
-    employment_type: 'Permanent' as EmployeeProfile['employment_type'],
-    start_date: new Date().toISOString().slice(0, 10),
-    contract_expiry: '',
-    basic_salary: '18000',
-    bank_account: '',
-    education: '',
-    experience: '',
-    photo_data: '',
-    education_doc_name: '',
-    education_doc_data: '',
-  };
+  const emptyEmpForm = DEFAULT_EMP_FORM;
 
-  const [empForm, setEmpForm] = useState(emptyEmpForm);
+  const [empForm, setEmpForm] = useState(() => loadHrEmpDraft()?.empForm ?? DEFAULT_EMP_FORM);
+
+  useEffect(() => {
+    if (mode !== 'hr') return;
+    const hasContent =
+      editingEmpId !== null ||
+      Boolean(
+        empForm.full_name ||
+          empForm.phone ||
+          empForm.email ||
+          empForm.national_id ||
+          empForm.job_title ||
+          empForm.bank_account ||
+          empForm.education ||
+          empForm.photo_data ||
+          empForm.education_doc_data
+      );
+    try {
+      if (!hasContent) {
+        localStorage.removeItem(HR_EMP_DRAFT_KEY);
+      } else {
+        localStorage.setItem(HR_EMP_DRAFT_KEY, JSON.stringify({ editingEmpId, empForm }));
+      }
+    } catch {
+      try {
+        localStorage.setItem(
+          HR_EMP_DRAFT_KEY,
+          JSON.stringify({
+            editingEmpId,
+            empForm: { ...empForm, photo_data: '', education_doc_data: '' },
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }, [mode, empForm, editingEmpId]);
 
   const [runForm, setRunForm] = useState({
     payroll_month: new Date().toISOString().slice(0, 7),
@@ -745,12 +808,22 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                   setSelectedEmpCard(updated);
                   setEditingEmpId(null);
                   setEmpForm(emptyEmpForm);
-                  setNotice(`Saved changes to ${updated.full_name} (${updated.employee_id}).`);
+                  try {
+                    localStorage.removeItem(HR_EMP_DRAFT_KEY);
+                  } catch {
+                    // ignore
+                  }
+                  setNotice(`Saved changes to ${updated.full_name} (${updated.employee_id}) — existing files preserved.`);
                 } else {
                   const created = await api.post<EmployeeProfile>('/api/employees', payload);
                   setEmployees((prev) => [created, ...prev]);
                   setSelectedEmpCard(created);
                   setEmpForm(emptyEmpForm);
+                  try {
+                    localStorage.removeItem(HR_EMP_DRAFT_KEY);
+                  } catch {
+                    // ignore
+                  }
                   setNotice(`Saved & registered ${created.full_name} (${created.employee_id}). Please scan their real finger on ZKTeco K40.`);
                   setFpModalState({ emp: created, isNew: true });
                 }
@@ -1019,6 +1092,11 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                       onClick={() => {
                         setEditingEmpId(null);
                         setEmpForm(emptyEmpForm);
+                        try {
+                          localStorage.removeItem(HR_EMP_DRAFT_KEY);
+                        } catch {
+                          // ignore
+                        }
                       }}
                       className="inline-flex items-center justify-center gap-1 px-3 py-2 text-sm font-semibold text-[#172033] bg-slate-100 hover:bg-slate-200 rounded-lg"
                       title="Cancel Edit"

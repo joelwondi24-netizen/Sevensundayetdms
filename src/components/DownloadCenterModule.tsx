@@ -44,6 +44,8 @@ interface DownloadCenterModuleProps {
 const PACKAGE_LABELS: Record<string, string> = {
   apk: 'Android APK',
   play_store: 'Google Play Store',
+  ipa: 'iPhone / iPad App (.ipa)',
+  mobileconfig: 'iPhone / iPad App Profile (.mobileconfig)',
   app_store: 'App Store',
   testflight: 'TestFlight Beta',
   exe: 'Windows Installer (.exe)',
@@ -270,13 +272,20 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
     setExpandedGuides((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const buildIosOtaInstallUrl = (rel: AppReleaseRecord): string | null => {
+    if (!rel.ota_manifest_url || typeof window === 'undefined') return null;
+    const manifestAbs = `${window.location.origin}${rel.ota_manifest_url}`;
+    return `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestAbs)}`;
+  };
+
   const renderPlatformMetadata = (
     release: AppReleaseRecord | undefined,
-    fallbackPlatform?: AppPlatformRecord
+    fallbackPlatform?: AppPlatformRecord,
+    defaultSizeLabel = 'Not uploaded yet'
   ) => {
     const version = release?.version || '1.0.0 (PWA Ready)';
-    const releaseDate = release?.release_date || '—';
-    const sizeLabel = release?.file_size_label || (release?.store_url ? 'Store Hosted' : 'Not uploaded yet');
+    const releaseDate = release?.release_date || 'Live Profile';
+    const sizeLabel = release?.file_size_label || (release?.store_url ? 'Store Hosted' : defaultSizeLabel);
     const minOs = release?.min_os_version || fallbackPlatform?.min_os_version || '—';
     const permissions = parseJsonStringArray(release?.permissions_json);
 
@@ -457,7 +466,10 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
   const windowsExeRelease = findRelease('windows', 'exe');
   const macDmgRelease = findRelease('macos', 'dmg');
   const linuxAppImageRelease = findRelease('linux', 'appimage') || findRelease('linux', 'deb');
+  const iosIpaRelease = findRelease('ios', 'ipa');
+  const iosProfileRelease = findRelease('ios', 'mobileconfig');
   const iosAppStoreRelease = findRelease('ios', 'app_store');
+  const iosWebclipUrl = `/api/app-downloads/ios/webclip.mobileconfig?os=${encodeURIComponent(deviceProfile.osLabel)}`;
 
   const renderPrimaryRecommendedAction = () => {
     if (recommendedPlatform === 'android' && androidApkRelease?.download_url) {
@@ -472,6 +484,19 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
       );
     }
     if (recommendedPlatform === 'ios') {
+      const otaUrl = iosIpaRelease ? buildIosOtaInstallUrl(iosIpaRelease) : null;
+      if (otaUrl && iosIpaRelease) {
+        return (
+          <a
+            href={otaUrl}
+            onClick={() => handleTrackStoreClick('ios', 'ipa')}
+            className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-xl shadow-sm transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            Install iPhone App (.ipa · v{iosIpaRelease.version})
+          </a>
+        );
+      }
       if (iosAppStoreRelease?.store_url) {
         return (
           <a
@@ -487,14 +512,17 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
         );
       }
       return (
-        <button
-          type="button"
-          onClick={() => setShowIOSModal(true)}
+        <a
+          href={
+            iosProfileRelease?.download_url
+              ? `${iosProfileRelease.download_url}?os=${encodeURIComponent(deviceProfile.osLabel)}`
+              : iosWebclipUrl
+          }
           className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-xl shadow-sm transition-colors"
         >
-          <Share className="w-4 h-4" />
-          Install on {deviceProfile.deviceBrandHint} (Add to Home Screen)
-        </button>
+          <Download className="w-4 h-4" />
+          Download iPhone App (.mobileconfig)
+        </a>
       );
     }
     if (recommendedPlatform === 'windows' && windowsExeRelease?.download_url) {
@@ -832,7 +860,7 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
                     <div>
                       <h2 className="text-base font-bold text-[#172033] dark:text-white">iPhone &amp; iPad</h2>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        App Store, TestFlight &amp; Safari Add to Home Screen
+                        Direct App Profile (.mobileconfig), IPA, App Store &amp; TestFlight
                       </p>
                     </div>
                   </div>
@@ -842,12 +870,63 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
                 </div>
 
                 {renderPlatformMetadata(
-                  iosAppStoreRelease || findRelease('ios', 'testflight'),
-                  platformMap.ios
+                  iosIpaRelease || iosProfileRelease || iosAppStoreRelease || findRelease('ios', 'testflight'),
+                  platformMap.ios,
+                  'iOS Profile Ready'
                 )}
 
                 <div className="space-y-2">
-                  {renderPackageActionButton('ios', 'app_store', 'Download on the App Store', true)}
+                  {iosIpaRelease?.download_url && (
+                    <>
+                      {buildIosOtaInstallUrl(iosIpaRelease) && (
+                        <a
+                          href={buildIosOtaInstallUrl(iosIpaRelease)!}
+                          onClick={() => handleTrackStoreClick('ios', 'ipa')}
+                          className="w-full inline-flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-bold rounded-lg transition-colors bg-[#087CEB] hover:bg-[#0265C4] text-white"
+                        >
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <Download className="w-4 h-4 shrink-0" />
+                            <span className="truncate">Install iPhone App Over-the-Air (.ipa)</span>
+                          </span>
+                          <span className="text-[10px] font-mono opacity-85 shrink-0">
+                            v{iosIpaRelease.version} · OTA
+                          </span>
+                        </a>
+                      )}
+                      {renderPackageActionButton(
+                        'ios',
+                        'ipa',
+                        'Download Signed iPhone App (.ipa)',
+                        !buildIosOtaInstallUrl(iosIpaRelease)
+                      )}
+                    </>
+                  )}
+
+                  {iosProfileRelease?.download_url ? (
+                    renderPackageActionButton(
+                      'ios',
+                      'mobileconfig',
+                      'Download iPhone App Profile (.mobileconfig)',
+                      !iosIpaRelease?.download_url
+                    )
+                  ) : (
+                    <a
+                      href={iosWebclipUrl}
+                      className={`w-full inline-flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-bold rounded-lg transition-colors ${
+                        !iosIpaRelease?.download_url
+                          ? 'bg-[#087CEB] hover:bg-[#0265C4] text-white'
+                          : 'bg-[#18243A] hover:bg-[#243656] text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Download iPhone App (.mobileconfig)</span>
+                      </span>
+                      <span className="text-[10px] font-mono opacity-90 shrink-0">Direct Install</span>
+                    </a>
+                  )}
+
+                  {renderPackageActionButton('ios', 'app_store', 'Download on the App Store')}
                   {renderPackageActionButton('ios', 'testflight', 'TestFlight Beta Installation')}
                   <button
                     type="button"
@@ -862,10 +941,16 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
                   </button>
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  <strong>Safari PWA Install:</strong> Open this site in <strong>Safari</strong>, tap the{' '}
-                  <strong>Share</strong> icon, and choose <strong>Add to Home Screen</strong> for a full-screen iPhone
-                  or iPad app.
+                <div className="p-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                  <p>
+                    <strong>Direct iPhone Profile (.mobileconfig):</strong> Tap Download above in Safari, allow the
+                    configuration profile, then open <strong>Settings → Profile Downloaded → Install</strong> to place
+                    Seven Sunday ETMS on your Home Screen.
+                  </p>
+                  <p>
+                    <strong>Safari PWA:</strong> Or tap the <strong>Share</strong> icon in Safari and choose{' '}
+                    <strong>Add to Home Screen</strong>.
+                  </p>
                 </div>
               </div>
               {renderInstallGuideToggle('ios')}
@@ -1222,7 +1307,7 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
         </div>
       </footer>
 
-      {/* iOS Safari Add-to-Home-Screen Guide Modal */}
+      {/* iOS Safari Add-to-Home-Screen & Profile Guide Modal */}
       {showIOSModal && (
         <div className="fixed inset-0 z-50 bg-[#18243A]/70 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
@@ -1245,6 +1330,28 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="p-3 rounded-xl bg-[#EAF4FF] dark:bg-sky-950/40 border border-[#087CEB]/30 space-y-2">
+              <div className="text-xs font-bold text-[#172033] dark:text-white">
+                Option 1 — Direct iPhone App Profile Download
+              </div>
+              <a
+                href={
+                  iosProfileRelease?.download_url
+                    ? `${iosProfileRelease.download_url}?os=${encodeURIComponent(deviceProfile.osLabel)}`
+                    : iosWebclipUrl
+                }
+                className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download iPhone App (.mobileconfig)
+              </a>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                After downloading, open <strong>Settings → Profile Downloaded → Install</strong> on your iPhone/iPad.
+              </p>
+            </div>
+            <div className="text-xs font-bold text-[#172033] dark:text-white">
+              Option 2 — Safari Add to Home Screen (Zero Download)
+            </div>
             <ol className="list-decimal list-inside space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               <li>
                 Open <span className="font-mono font-semibold">{officialDownloadUrl}</span> in <strong>Safari</strong> on
@@ -1265,7 +1372,7 @@ export const DownloadCenterModule: React.FC<DownloadCenterModuleProps> = ({
             <button
               type="button"
               onClick={() => setShowIOSModal(false)}
-              className="w-full py-2.5 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-xl"
+              className="w-full py-2.5 text-xs font-bold text-white bg-[#18243A] hover:bg-[#243656] rounded-xl"
             >
               Got it
             </button>

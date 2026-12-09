@@ -5,12 +5,15 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Pencil,
   Plus,
   QrCode,
+  Save,
   ShieldCheck,
   Sliders,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { api, getAuthToken } from '../api';
 import type {
@@ -23,7 +26,7 @@ import type {
 
 const PLATFORM_PACKAGE_OPTIONS: Record<AppPlatformId, AppPackageType[]> = {
   android: ['apk', 'play_store'],
-  ios: ['app_store', 'testflight'],
+  ios: ['ipa', 'mobileconfig', 'app_store', 'testflight'],
   windows: ['exe', 'msix', 'ms_store'],
   macos: ['dmg', 'pkg'],
   linux: ['appimage', 'deb', 'rpm'],
@@ -33,6 +36,8 @@ const PLATFORM_PACKAGE_OPTIONS: Record<AppPlatformId, AppPackageType[]> = {
 
 const BINARY_PACKAGE_TYPES = new Set<AppPackageType>([
   'apk',
+  'ipa',
+  'mobileconfig',
   'exe',
   'msix',
   'dmg',
@@ -90,6 +95,10 @@ export const AdminAppDownloadsTab: React.FC = () => {
   // Platform Editor Drafts
   const [platformDrafts, setPlatformDrafts] = useState<Record<string, AppPlatformRecord>>({});
 
+  // Non-destructive Release Editor
+  const [editingRelease, setEditingRelease] = useState<AppReleaseRecord | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -115,7 +124,7 @@ export const AdminAppDownloadsTab: React.FC = () => {
   const handleUploadBinary = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!uploadFile) {
-      setError('Select an installer file (.apk, .exe, .msix, .dmg, .pkg, .AppImage, .deb, or .rpm) first.');
+      setError('Select an installer file (.apk, .ipa, .mobileconfig, .exe, .msix, .dmg, .pkg, .AppImage, .deb, or .rpm) first.');
       return;
     }
     setUploading(true);
@@ -212,6 +221,39 @@ export const AdminAppDownloadsTab: React.FC = () => {
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update release flag.');
+    }
+  };
+
+  const handleSaveEditedRelease = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRelease) return;
+    setSavingEdit(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.put(`/api/admin/app-releases/${editingRelease.id}`, {
+        version: editingRelease.version,
+        channel: editingRelease.channel,
+        release_date: editingRelease.release_date,
+        min_os_version: editingRelease.min_os_version,
+        architecture: editingRelease.architecture,
+        store_url: editingRelease.store_url,
+        testflight_url: editingRelease.testflight_url,
+        changelog: editingRelease.changelog,
+        is_latest: Boolean(editingRelease.is_latest),
+        is_recommended: Boolean(editingRelease.is_recommended),
+        is_published: Boolean(editingRelease.is_published),
+        is_enabled: Boolean(editingRelease.is_enabled),
+      });
+      setNotice(
+        `Updated release ${editingRelease.platform}/${editingRelease.package_type} v${editingRelease.version} (existing uploaded binary & checksum preserved).`
+      );
+      setEditingRelease(null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save release changes.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -421,10 +463,10 @@ export const AdminAppDownloadsTab: React.FC = () => {
             <Upload className="w-4 h-4 text-[#087CEB]" />
             <div>
               <h3 className="text-sm font-bold text-[#172033] dark:text-white">
-                Upload Signed Installer Binary (APK, EXE, MSIX, DMG, PKG, AppImage, DEB, RPM)
+                Upload Signed Installer Binary (APK, IPA, MOBILECONFIG, EXE, MSIX, DMG, PKG, AppImage, DEB, RPM)
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Server validates magic-byte file signatures, stores packages privately, and computes verified SHA-256 checksums.
+                Server validates magic-byte file signatures, stores packages privately, computes verified SHA-256 checksums, and exposes a live iPhone App Profile (.mobileconfig).
               </p>
             </div>
           </div>
@@ -441,10 +483,16 @@ export const AdminAppDownloadsTab: React.FC = () => {
                   setUploadPlatform(nextPlat);
                   const choices = PLATFORM_PACKAGE_OPTIONS[nextPlat].filter((p) => BINARY_PACKAGE_TYPES.has(p));
                   if (choices.length > 0) setUploadPackageType(choices[0]);
+                  if (nextPlat === 'ios') setUploadMinOs('iOS 15.0+ / iPadOS 15.0+');
+                  else if (nextPlat === 'android') setUploadMinOs('Android 8.0+');
+                  else if (nextPlat === 'windows') setUploadMinOs('Windows 10 / 11 (64-bit)');
+                  else if (nextPlat === 'macos') setUploadMinOs('macOS 12.0+');
+                  else if (nextPlat === 'linux') setUploadMinOs('Ubuntu 20.04+ / Debian 11+');
                 }}
                 className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               >
                 <option value="android">Android</option>
+                <option value="ios">iPhone &amp; iPad (.ipa / .mobileconfig)</option>
                 <option value="windows">Windows 10 / 11</option>
                 <option value="macos">macOS (MacBook / iMac)</option>
                 <option value="linux">Linux Desktop</option>
@@ -564,7 +612,7 @@ export const AdminAppDownloadsTab: React.FC = () => {
               </label>
               <input
                 type="file"
-                accept=".apk,.exe,.msix,.dmg,.pkg,.AppImage,.deb,.rpm"
+                accept=".apk,.ipa,.mobileconfig,.exe,.msix,.dmg,.pkg,.AppImage,.deb,.rpm"
                 onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                 className="w-full text-xs text-slate-600 dark:text-slate-300"
               />
@@ -867,14 +915,24 @@ export const AdminAppDownloadsTab: React.FC = () => {
                       </div>
                     </td>
                     <td className="py-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteRelease(rel)}
-                        className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
-                        title="Delete release"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingRelease({ ...rel })}
+                          className="p-1.5 text-[#172033] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+                          title="Edit release metadata (preserves uploaded file)"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteRelease(rel)}
+                          className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg"
+                          title="Delete release"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -883,6 +941,158 @@ export const AdminAppDownloadsTab: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Non-Destructive Edit Release Modal */}
+      {editingRelease && (
+        <div
+          className="fixed inset-0 z-50 bg-[#18243A]/70 flex items-center justify-center p-4"
+          onClick={() => setEditingRelease(null)}
+        >
+          <form
+            onSubmit={handleSaveEditedRelease}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-[#172033] dark:text-white">
+                  Edit Release · {editingRelease.platform.toUpperCase()} / {editingRelease.package_type}
+                </h3>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                  Uploaded package binary{editingRelease.file_size_label ? ` (${editingRelease.file_size_label})` : ''} &amp; SHA-256 checksum remain preserved on disk.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRelease(null)}
+                className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Version
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingRelease.version}
+                  onChange={(e) => setEditingRelease({ ...editingRelease, version: e.target.value })}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Channel
+                </label>
+                <select
+                  value={editingRelease.channel}
+                  onChange={(e) =>
+                    setEditingRelease({ ...editingRelease, channel: e.target.value as 'Stable' | 'Beta' })
+                  }
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="Stable">Stable</option>
+                  <option value="Beta">Beta</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Release Date
+                </label>
+                <input
+                  type="date"
+                  value={editingRelease.release_date || ''}
+                  onChange={(e) => setEditingRelease({ ...editingRelease, release_date: e.target.value })}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Minimum Supported OS
+                </label>
+                <input
+                  type="text"
+                  value={editingRelease.min_os_version || ''}
+                  onChange={(e) => setEditingRelease({ ...editingRelease, min_os_version: e.target.value })}
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Architecture
+                </label>
+                <input
+                  type="text"
+                  value={editingRelease.architecture || ''}
+                  onChange={(e) => setEditingRelease({ ...editingRelease, architecture: e.target.value })}
+                  className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+            </div>
+
+            {!editingRelease.file_size_bytes && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  {editingRelease.package_type === 'testflight' ? 'TestFlight URL' : 'Store / External URL'}
+                </label>
+                <input
+                  type="url"
+                  value={
+                    editingRelease.package_type === 'testflight'
+                      ? editingRelease.testflight_url || ''
+                      : editingRelease.store_url || ''
+                  }
+                  onChange={(e) =>
+                    setEditingRelease(
+                      editingRelease.package_type === 'testflight'
+                        ? { ...editingRelease, testflight_url: e.target.value }
+                        : { ...editingRelease, store_url: e.target.value }
+                    )
+                  }
+                  className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                Release Notes / Changelog
+              </label>
+              <textarea
+                rows={3}
+                value={editingRelease.changelog || ''}
+                onChange={(e) => setEditingRelease({ ...editingRelease, changelog: e.target.value })}
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setEditingRelease(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Platform Availability & Requirements Settings */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">

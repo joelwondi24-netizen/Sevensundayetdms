@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { getAuthToken } from '../api';
 import { UI_LABELS } from '../utils/ethiopianCalendar';
 import {
   EN_DICTIONARY,
@@ -259,7 +260,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loadConfigForLang = useCallback(async (targetCode: string) => {
     try {
-      const token = sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
+      const token = getAuthToken() || sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(`/api/i18n/config?lang=${encodeURIComponent(targetCode)}`, { headers });
@@ -435,7 +436,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
             wave.map(async (slice) => {
               slice.forEach((s) => inFlightPhrasesRef.current.add(s));
               try {
-                const token = sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
+                const token = getAuthToken() || sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
                 const res = await fetch('/api/i18n/translate-batch', {
                   method: 'POST',
                   headers: {
@@ -779,7 +780,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setIsTranslating(true);
       try {
-        const token = sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
+        const token = getAuthToken() || sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
         const res = await fetch('/api/i18n/translate', {
           method: 'POST',
           headers: {
@@ -919,7 +920,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const meta = findWorldLanguage(target);
       try {
-        const token = sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
+        const token = getAuthToken() || sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
         const res = await fetch('/api/i18n/translate-batch', {
           method: 'POST',
           headers: {
@@ -963,7 +964,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (persistForUser) {
-        const token = sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
+        const token = getAuthToken() || sessionStorage.getItem('ss_etms_token') || localStorage.getItem('ss_etms_token') || '';
         if (token) {
           fetch('/api/i18n/user-preference', {
             method: 'POST',
