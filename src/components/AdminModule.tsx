@@ -269,6 +269,54 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+async function readCompressedImageAsDataUrl(file: File, maxDim = 480, quality = 0.86): Promise<string> {
+  const rawUrl = await readFileAsDataUrl(file);
+  if (!rawUrl || file.type === 'image/svg+xml' || !file.type.startsWith('image/')) {
+    return rawUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(rawUrl);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const targetW = Math.max(1, Math.round(w * scale));
+        const targetH = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outputType, quality));
+      } catch {
+        resolve(rawUrl);
+      }
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
+  });
+}
+
+function getInitials(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'SS';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
 export const AdminModule: React.FC<AdminModuleProps> = ({
   settings,
   onSettingsUpdated,
@@ -365,8 +413,23 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     department: 'Operations',
     job_title: 'Staff',
     role: 'Employee' as UserRole,
+    photo_data: '',
   });
+  const [creatingUser, setCreatingUser] = useState(false);
   const [showCreateUserPw, setShowCreateUserPw] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+  const [editUserForm, setEditUserForm] = useState({
+    full_name: '',
+    email: '',
+    department: 'Operations',
+    job_title: 'Staff',
+    role: 'Employee' as UserRole,
+    status: 'Active' as 'Active' | 'Suspended',
+    photo_data: '',
+    clear_photo: false,
+  });
+  const [savingEditUser, setSavingEditUser] = useState(false);
+  const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
   const [resetPwUser, setResetPwUser] = useState<UserAccount | null>(null);
   const [resetPwValue, setResetPwValue] = useState('');
   const [showResetPwValue, setShowResetPwValue] = useState(false);
@@ -375,6 +438,8 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
   const [smtpResult, setSmtpResult] = useState<string | null>(null);
   const [confirmPurgeEmailUsers, setConfirmPurgeEmailUsers] = useState(false);
   const [purgingUsers, setPurgingUsers] = useState(false);
+  const [confirmClearOperational, setConfirmClearOperational] = useState(false);
+  const [clearingOperational, setClearingOperational] = useState(false);
   const [actionPerms, setActionPerms] = useState<Record<string, RbacActionPermissions>>({});
   const [savingActionRole, setSavingActionRole] = useState<string | null>(null);
   const [channelsCfg, setChannelsCfg] = useState<NotificationChannelConfig>({
@@ -537,8 +602,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         drafts[k] = dbMap.get(k) || pack[k] || '';
       }
       setI18nDraftValues(drafts);
-    } catch {
-      // non-blocking
+    } catch (err) {
+      if (tab === 'languages') {
+        setError(err instanceof Error ? err.message : 'Failed to load multilingual translation catalog');
+      }
     }
   };
 
@@ -638,7 +705,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
   ) => {
     if (!file) return;
     try {
-      const dataUrl = await readFileAsDataUrl(file);
+      const dataUrl = await readCompressedImageAsDataUrl(file, 720, 0.9);
       setForm((prev) => ({ ...prev, [field]: dataUrl }));
       setClearedAssets((prev) => ({
         ...prev,
@@ -648,6 +715,25 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load image asset');
+    }
+  };
+
+  const handleStaffPhotoUpload = async (target: 'create' | 'edit', file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please select a valid image file (PNG, JPG, WEBP) for the staff photo.');
+      return;
+    }
+    setError(null);
+    try {
+      const dataUrl = await readCompressedImageAsDataUrl(file, 480, 0.86);
+      if (target === 'create') {
+        setUserForm((prev) => ({ ...prev, photo_data: dataUrl }));
+      } else {
+        setEditUserForm((prev) => ({ ...prev, photo_data: dataUrl, clear_photo: false }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load staff photo');
     }
   };
 
@@ -663,16 +749,24 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     e.preventDefault();
     setError(null);
     setNotice(null);
+    const cleanName = userForm.full_name.trim();
+    const cleanEmail = userForm.email.trim().toLowerCase();
     const pw = userForm.password;
+    if (cleanName.length < 2) {
+      setError('Staff Full Name is required (at least 2 characters).');
+      return;
+    }
     if (pw.trim().length < 8 || !/[a-zA-Z]/.test(pw) || !/[0-9]/.test(pw)) {
       setError('Password must be at least 8 characters and include both a letter and a number.');
       return;
     }
+    setCreatingUser(true);
     try {
       const created = await api.post<UserAccount>('/api/users', {
         ...userForm,
-        email: userForm.email.trim().toLowerCase(),
-        full_name: userForm.full_name.trim(),
+        email: cleanEmail,
+        full_name: cleanName,
+        photo_data: userForm.photo_data || '',
       });
       setUsers((prev) => [created, ...prev]);
       setUserForm({
@@ -682,10 +776,116 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         department: departmentsList[0] || 'Operations',
         job_title: 'Staff',
         role: 'Employee',
+        photo_data: '',
       });
-      setNotice(`Created account for ${created.full_name} (${created.email}) — ready to sign in immediately.`);
+      onRefreshDashboard();
+      setNotice(
+        `Registered staff "${created.full_name}"${created.photo_data ? ' with photo' : ''} (${created.email}) — synced with HR ID Cards and ready to sign in.`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create user');
+      setError(err instanceof Error ? err.message : 'Failed to register staff user account');
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleStartEditUser = (u: UserAccount) => {
+    setError(null);
+    setNotice(null);
+    setResetPwUser(null);
+    setEditingUser(u);
+    setEditUserForm({
+      full_name: u.full_name,
+      email: u.email,
+      department: u.department || 'Operations',
+      job_title: u.job_title || 'Staff',
+      role: u.role,
+      status: u.status,
+      photo_data: u.photo_data || '',
+      clear_photo: false,
+    });
+  };
+
+  const handleSaveEditUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setError(null);
+    setNotice(null);
+    const cleanName = editUserForm.full_name.trim();
+    const cleanEmail = editUserForm.email.trim().toLowerCase();
+    if (cleanName.length < 2) {
+      setError('Staff Full Name is required (at least 2 characters).');
+      return;
+    }
+    setSavingEditUser(true);
+    try {
+      const updated = await api.put<UserAccount>(`/api/users/${editingUser.id}`, {
+        full_name: cleanName,
+        email: cleanEmail,
+        department: editUserForm.department.trim() || 'Operations',
+        job_title: editUserForm.job_title.trim() || 'Staff',
+        role: editUserForm.role,
+        status: editUserForm.status,
+        photo_data: editUserForm.clear_photo ? '' : editUserForm.photo_data,
+        clear_photo: editUserForm.clear_photo,
+      });
+      setUsers((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingUser(null);
+      onRefreshDashboard();
+      setNotice(`Updated staff profile for "${updated.full_name}" (${updated.email}) and synced across HR & Payroll.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save staff profile updates');
+    } finally {
+      setSavingEditUser(false);
+    }
+  };
+
+  const handleChangeUserRole = async (u: UserAccount, nextRole: UserRole) => {
+    setError(null);
+    setNotice(null);
+    setUpdatingUserId(u.id);
+    try {
+      const updated = await api.patch<UserAccount>(`/api/users/${u.id}/status`, { role: nextRole });
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
+      setNotice(`Updated role for ${u.full_name} to ${updated.role}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to change user role');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleToggleUserStatus = async (u: UserAccount) => {
+    setError(null);
+    setNotice(null);
+    setUpdatingUserId(u.id);
+    try {
+      const nextStatus = u.status === 'Active' ? 'Suspended' : 'Active';
+      const updated = await api.patch<UserAccount>(`/api/users/${u.id}/status`, { status: nextStatus });
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
+      setNotice(`${u.full_name} account is now ${updated.status}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update user account status');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleDeleteUser = async (u: UserAccount) => {
+    setError(null);
+    setNotice(null);
+    setUpdatingUserId(u.id);
+    try {
+      await api.del(`/api/users/${u.id}`);
+      setUsers((prev) => prev.filter((x) => x.id !== u.id));
+      if (editingUser?.id === u.id) setEditingUser(null);
+      if (resetPwUser?.id === u.id) setResetPwUser(null);
+      onRefreshDashboard();
+      setNotice(`Removed user account for ${u.full_name} (${u.email}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove user account');
+    } finally {
+      setUpdatingUserId(null);
     }
   };
 
@@ -869,12 +1069,16 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
   const handleClearOperationalRecords = async () => {
     setError(null);
     setNotice(null);
+    setClearingOperational(true);
     try {
       await api.post('/api/admin/clear-demo');
+      setConfirmClearOperational(false);
       setNotice('Operational records for active tenant cleared safely. Users, Chart of Accounts, and Settings preserved.');
       onRefreshDashboard();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to clear operational records');
+    } finally {
+      setClearingOperational(false);
     }
   };
 
@@ -1183,13 +1387,29 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       </div>
 
       {notice && (
-        <div className="px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg">
-          {notice}
+        <div className="px-4 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-emerald-700 dark:text-emerald-300 hover:opacity-75 shrink-0"
+            title="Dismiss notice"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
       {error && (
-        <div className="px-4 py-2.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-lg">
-          {error}
+        <div className="px-4 py-2.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-lg flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="text-red-700 dark:text-red-300 hover:opacity-75 shrink-0"
+            title="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -2060,12 +2280,17 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (!newBranch.trim()) return;
-                  const updated = [...branchesList, newBranch.trim()].join(', ');
+                  const clean = newBranch.trim();
+                  if (!clean) return;
+                  if (branchesList.some((b) => b.toLowerCase() === clean.toLowerCase())) {
+                    setError(`Branch "${clean}" is already listed.`);
+                    return;
+                  }
+                  const updated = [...branchesList, clean].join(', ');
                   const next = { ...form, branches: updated };
                   setForm(next);
                   setNewBranch('');
-                  persistCompanySettings(next, 'Branch list updated.');
+                  void persistCompanySettings(next, 'Branch list updated.');
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg whitespace-nowrap"
               >
@@ -2083,7 +2308,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       const updated = branchesList.filter((_, i) => i !== idx).join(', ');
                       const next = { ...form, branches: updated };
                       setForm(next);
-                      persistCompanySettings(next, 'Removed branch.');
+                      void persistCompanySettings(next, 'Removed branch.');
                     }}
                     className="p-1 text-red-600 hover:bg-red-50 rounded"
                     title="Remove branch"
@@ -2110,12 +2335,17 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (!newDept.trim()) return;
-                  const updated = [...departmentsList, newDept.trim()].join(', ');
+                  const clean = newDept.trim();
+                  if (!clean) return;
+                  if (departmentsList.some((d) => d.toLowerCase() === clean.toLowerCase())) {
+                    setError(`Department "${clean}" is already listed.`);
+                    return;
+                  }
+                  const updated = [...departmentsList, clean].join(', ');
                   const next = { ...form, departments: updated };
                   setForm(next);
                   setNewDept('');
-                  persistCompanySettings(next, 'Departments updated.');
+                  void persistCompanySettings(next, 'Departments updated.');
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg whitespace-nowrap"
               >
@@ -2133,7 +2363,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       const updated = departmentsList.filter((_, i) => i !== idx).join(', ');
                       const next = { ...form, departments: updated };
                       setForm(next);
-                      persistCompanySettings(next, 'Removed department.');
+                      void persistCompanySettings(next, 'Removed department.');
                     }}
                     className="p-1 text-red-600 hover:bg-red-50 rounded"
                     title="Remove department"
@@ -2147,15 +2377,20 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         </div>
       )}
 
-      {/* TAB 3: USER ACCOUNTS */}
+      {/* TAB 3: USER ACCOUNTS & STAFF NAME + PHOTO REGISTRATION */}
       {tab === 'users' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <Users className="w-4 h-4 text-[#087CEB]" />
-              <h3 className="text-base font-bold text-[#172033] dark:text-white">
-                Ethiopia User Accounts ({users.length})
-              </h3>
+              <div>
+                <h3 className="text-base font-bold text-[#172033] dark:text-white">
+                  Staff Registration (Name, Photo &amp; User Accounts) ({users.length})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Register staff full name, photo, corporate email, and role here — synced live with HR &amp; Staff ID Cards, Attendance, and Payroll.
+                </p>
+              </div>
             </div>
             {(currentUserRole === 'Super Administrator' || currentUserRole === 'System Administrator') && users.length > 0 && (
               <button
@@ -2194,69 +2429,241 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
-            <input
-              type="text"
-              required
-              placeholder="Full Name"
-              value={userForm.full_name}
-              onChange={(e) => setUserForm({ ...userForm, full_name: e.target.value })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="email"
-              required
-              placeholder="user@sevensundayethiopia.com"
-              value={userForm.email}
-              onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <PasswordInput
-              required
-              minLength={8}
-              placeholder="Password (min 8, A-z + 0-9)"
-              value={userForm.password}
-              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-              visible={showCreateUserPw}
-              onVisibilityChange={setShowCreateUserPw}
-              compact
-              showStrength
-              previewLabel="Password Preview"
-              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="text"
-              placeholder="Department"
-              value={userForm.department}
-              onChange={(e) => setUserForm({ ...userForm, department: e.target.value })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <input
-              type="text"
-              placeholder="Job Title"
-              value={userForm.job_title}
-              onChange={(e) => setUserForm({ ...userForm, job_title: e.target.value })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
-            <select
-              value={userForm.role}
-              onChange={(e) => setUserForm({ ...userForm, role: e.target.value as UserRole })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            >
-              {ALL_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#18243A] hover:bg-[#172033] rounded-lg whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4 text-[#087CEB]" />
-              Add User
-            </button>
+          <form
+            onSubmit={handleCreateUser}
+            className="p-4 bg-[#F8FAFC] dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 rounded-xl space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 flex items-center justify-center shrink-0">
+                  {userForm.photo_data ? (
+                    <img
+                      src={userForm.photo_data}
+                      alt="Staff Preview"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-xs font-bold text-slate-400">
+                      {userForm.full_name.trim() ? getInitials(userForm.full_name) : 'PHOTO'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#18243A] dark:text-sky-200 bg-[#DBEAFE] dark:bg-sky-950/60 hover:bg-[#BFDBFE] border border-[#087CEB]/30 rounded-lg cursor-pointer whitespace-nowrap">
+                    <ImagePlus className="w-3.5 h-3.5 text-[#087CEB]" />
+                    {userForm.photo_data ? 'Change Staff Photo' : 'Upload Staff Photo'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        void handleStaffPhotoUpload('create', e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {userForm.photo_data && (
+                    <button
+                      type="button"
+                      onClick={() => setUserForm((prev) => ({ ...prev, photo_data: '' }))}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Clear Photo
+                    </button>
+                  )}
+                </div>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Optional passport / badge photo (automatically compressed &amp; synced to HR ID Cards)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+              <input
+                type="text"
+                required
+                placeholder="Staff Full Name *"
+                value={userForm.full_name}
+                onChange={(e) => setUserForm({ ...userForm, full_name: e.target.value })}
+                className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <input
+                type="email"
+                required
+                placeholder="user@sevensundayethiopia.com"
+                value={userForm.email}
+                onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
+                className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <PasswordInput
+                required
+                minLength={8}
+                placeholder="Password (min 8, A-z + 0-9)"
+                value={userForm.password}
+                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                visible={showCreateUserPw}
+                onVisibilityChange={setShowCreateUserPw}
+                compact
+                showStrength
+                previewLabel="Password Preview"
+                className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <input
+                type="text"
+                placeholder="Department"
+                value={userForm.department}
+                onChange={(e) => setUserForm({ ...userForm, department: e.target.value })}
+                className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <input
+                type="text"
+                placeholder="Job Title"
+                value={userForm.job_title}
+                onChange={(e) => setUserForm({ ...userForm, job_title: e.target.value })}
+                className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <select
+                value={userForm.role}
+                onChange={(e) => setUserForm({ ...userForm, role: e.target.value as UserRole })}
+                className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              >
+                {ALL_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={creatingUser}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#18243A] hover:bg-[#172033] disabled:opacity-60 rounded-lg whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4 text-[#087CEB]" />
+                {creatingUser ? 'Registering...' : 'Register Staff'}
+              </button>
+            </div>
           </form>
+
+          {editingUser && (
+            <form
+              onSubmit={handleSaveEditUser}
+              className="p-4 bg-[#EAF4FF]/70 dark:bg-sky-950/30 border border-[#087CEB]/40 rounded-xl space-y-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#172033] dark:text-white">
+                  Edit Staff Name, Photo &amp; Account — {editingUser.full_name} ({editingUser.employee_code})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="w-14 h-14 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 flex items-center justify-center shrink-0">
+                  {editUserForm.photo_data && !editUserForm.clear_photo ? (
+                    <img
+                      src={editUserForm.photo_data}
+                      alt={editUserForm.full_name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-xs font-bold text-slate-400">
+                      {getInitials(editUserForm.full_name)}
+                    </span>
+                  )}
+                </div>
+                <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg cursor-pointer whitespace-nowrap">
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {editUserForm.photo_data && !editUserForm.clear_photo ? 'Replace Photo' : 'Upload Staff Photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleStaffPhotoUpload('edit', e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                {editUserForm.photo_data && !editUserForm.clear_photo && (
+                  <button
+                    type="button"
+                    onClick={() => setEditUserForm((prev) => ({ ...prev, photo_data: '', clear_photo: true }))}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Remove Photo
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Staff Full Name *"
+                  value={editUserForm.full_name}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, full_name: e.target.value })}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <input
+                  type="email"
+                  required
+                  placeholder="Corporate Email *"
+                  value={editUserForm.email}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, email: e.target.value })}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <input
+                  type="text"
+                  placeholder="Department"
+                  value={editUserForm.department}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, department: e.target.value })}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <input
+                  type="text"
+                  placeholder="Job Title"
+                  value={editUserForm.job_title}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, job_title: e.target.value })}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <select
+                  value={editUserForm.role}
+                  onChange={(e) => setEditUserForm({ ...editUserForm, role: e.target.value as UserRole })}
+                  className="px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                >
+                  {ALL_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingUser(null)}
+                    className="px-3 py-2 font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingEditUser}
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] disabled:opacity-60 rounded-lg whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingEditUser ? 'Saving...' : 'Save Staff'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
 
           {resetPwUser && (
             <form
@@ -2313,118 +2720,144 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  <th className="py-2.5 px-4">User / Email</th>
-                  <th className="py-2.5 px-4">Department & Title</th>
+                  <th className="py-2.5 px-4">Staff Photo, Name &amp; Email</th>
+                  <th className="py-2.5 px-4">Department &amp; Title</th>
                   <th className="py-2.5 px-4">Role</th>
-                  <th className="py-2.5 px-4">Status & Security</th>
+                  <th className="py-2.5 px-4">Status &amp; Security</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {users.map((u) => {
-                  const isLocked = Boolean(u.locked_until && new Date(u.locked_until).getTime() > Date.now());
-                  return (
-                    <tr key={u.id}>
-                      <td className="py-2.5 px-4">
-                        <div className="font-semibold text-[#172033] dark:text-white">{u.full_name}</div>
-                        <div className="text-xs font-mono text-slate-500">
-                          {u.email} · {u.employee_code}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-xs text-slate-600 dark:text-slate-300">
-                        {u.department} · {u.job_title}
-                      </td>
-                      <td className="py-2.5 px-4 text-xs">
-                        <select
-                          value={u.role}
-                          onChange={async (e) => {
-                            const updated = await api.patch<UserAccount>(`/api/users/${u.id}/status`, {
-                              role: e.target.value,
-                            });
-                            setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
-                          }}
-                          className="px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800"
-                        >
-                          {ALL_ROLES.map((r) => (
-                            <option key={r} value={r}>
-                              {r}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="py-2.5 px-4 text-xs font-semibold">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className={u.status === 'Active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
-                            {u.status}
-                          </span>
-                          {Boolean(u.mfa_enabled) && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 rounded">
-                              <Shield className="w-2.5 h-2.5" />
-                              2FA Active
-                            </span>
-                          )}
-                          {isLocked && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 rounded">
-                              <Lock className="w-2.5 h-2.5" />
-                              Locked
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetPwUser(u);
-                              setResetPwValue('');
-                              setShowResetPwValue(false);
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#18243A] dark:text-sky-200 bg-[#EAF4FF] dark:bg-sky-950/60 hover:bg-[#DBEAFE] border border-[#087CEB]/30 rounded-lg whitespace-nowrap"
+                {users.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No staff user accounts registered yet. Use the form above to register a staff member with their name and photo.
+                    </td>
+                  </tr>
+                ) : (
+                  users.map((u) => {
+                    const isLocked = Boolean(u.locked_until && new Date(u.locked_until).getTime() > Date.now());
+                    const rowBusy = updatingUserId === u.id;
+                    return (
+                      <tr key={u.id}>
+                        <td className="py-2.5 px-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#EAF4FF] dark:bg-slate-800 flex items-center justify-center shrink-0">
+                              {u.photo_data ? (
+                                <img
+                                  src={u.photo_data}
+                                  alt={u.full_name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span className="text-xs font-bold text-[#18243A] dark:text-[#38BDF8]">
+                                  {getInitials(u.full_name)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#172033] dark:text-white truncate">{u.full_name}</div>
+                              <div className="text-xs font-mono text-slate-500 truncate">
+                                {u.email} · {u.employee_code}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-600 dark:text-slate-300">
+                          {u.department} · {u.job_title}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs">
+                          <select
+                            value={u.role}
+                            disabled={rowBusy}
+                            onChange={(e) => void handleChangeUserRole(u, e.target.value as UserRole)}
+                            className="px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-800 disabled:opacity-60"
                           >
-                            <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
-                            Set Password
-                          </button>
-                          {isLocked && (
+                            {ALL_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs font-semibold">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className={u.status === 'Active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
+                              {u.status}
+                            </span>
+                            {Boolean(u.mfa_enabled) && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200 rounded">
+                                <Shield className="w-2.5 h-2.5" />
+                                2FA Active
+                              </span>
+                            )}
+                            {isLocked && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 rounded">
+                                <Lock className="w-2.5 h-2.5" />
+                                Locked
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
                             <button
                               type="button"
-                              onClick={() => handleUnlockUser(u.id, u.email)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg whitespace-nowrap"
+                              onClick={() => handleStartEditUser(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#172033] dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg whitespace-nowrap"
+                              title="Edit staff name, photo & profile"
                             >
-                              <Unlock className="w-3.5 h-3.5" />
-                              Unlock
+                              <Pencil className="w-3.5 h-3.5 text-[#087CEB]" />
+                              Edit Staff
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const nextStatus = u.status === 'Active' ? 'Suspended' : 'Active';
-                              const updated = await api.patch<UserAccount>(`/api/users/${u.id}/status`, {
-                                status: nextStatus,
-                              });
-                              setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-lg whitespace-nowrap"
-                          >
-                            {u.status === 'Active' ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
-                            {u.status === 'Active' ? 'Suspend' : 'Activate'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.del(`/api/users/${u.id}`);
-                              setUsers((prev) => prev.filter((x) => x.id !== u.id));
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 rounded-lg whitespace-nowrap"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUser(null);
+                                setResetPwUser(u);
+                                setResetPwValue('');
+                                setShowResetPwValue(false);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#18243A] dark:text-sky-200 bg-[#EAF4FF] dark:bg-sky-950/60 hover:bg-[#DBEAFE] border border-[#087CEB]/30 rounded-lg whitespace-nowrap"
+                            >
+                              <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
+                              Set Password
+                            </button>
+                            {isLocked && (
+                              <button
+                                type="button"
+                                disabled={rowBusy}
+                                onClick={() => void handleUnlockUser(u.id, u.email)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg whitespace-nowrap"
+                              >
+                                <Unlock className="w-3.5 h-3.5" />
+                                Unlock
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleToggleUserStatus(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-60 rounded-lg whitespace-nowrap"
+                            >
+                              {u.status === 'Active' ? <UserX className="w-3.5 h-3.5" /> : <UserCheck className="w-3.5 h-3.5" />}
+                              {u.status === 'Active' ? 'Suspend' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rowBusy}
+                              onClick={() => void handleDeleteUser(u)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-60 rounded-lg whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -2594,9 +3027,22 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                     return (
                       <tr key={u.id}>
                         <td className="py-2.5 px-4">
-                          <div className="font-semibold text-[#172033] dark:text-white">{u.full_name}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {u.email} · {u.role}
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#EAF4FF] dark:bg-slate-800 flex items-center justify-center shrink-0">
+                              {u.photo_data ? (
+                                <img src={u.photo_data} alt={u.full_name} className="w-full h-full object-cover" />
+                              ) : (
+                                <span className="text-[10px] font-bold text-[#18243A] dark:text-[#38BDF8]">
+                                  {getInitials(u.full_name)}
+                                </span>
+                              )}
+                            </div>
+                            <div>
+                              <div className="font-semibold text-[#172033] dark:text-white">{u.full_name}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {u.email} · {u.role}
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td className="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-300">
@@ -3389,14 +3835,39 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                 <Download className="w-4 h-4" />
                 Download Full Database JSON Backup
               </button>
-              <button
-                type="button"
-                onClick={handleClearOperationalRecords}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap"
-              >
-                <Trash2 className="w-4 h-4" />
-                Clear Operational Records (Reset Tenant)
-              </button>
+              {!confirmClearOperational ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOperational(true)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg whitespace-nowrap"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Clear Operational Records (Reset Tenant)
+                </button>
+              ) : (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 space-y-2 text-xs">
+                  <div className="text-red-800 dark:text-red-200 font-semibold">
+                    Confirm clearing operational records for Tenant #{activeTenantId}? Settings &amp; user accounts will remain intact.
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearOperational(false)}
+                      className="flex-1 px-3 py-1.5 font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clearingOperational}
+                      onClick={() => void handleClearOperationalRecords()}
+                      className="flex-1 px-3 py-1.5 font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg"
+                    >
+                      {clearingOperational ? 'Clearing...' : 'Confirm Reset'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

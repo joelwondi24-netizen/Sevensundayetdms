@@ -1394,6 +1394,7 @@ ensureColumn('users', 'failed_login_attempts', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'locked_until', 'TEXT');
 ensureColumn('users', 'password_changed_at', 'TEXT');
 ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'photo_data', "TEXT NOT NULL DEFAULT ''");
 
 ensureColumn('auth_sessions', 'last_active_at', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('auth_sessions', 'user_agent', "TEXT NOT NULL DEFAULT ''");
@@ -4426,12 +4427,22 @@ app.put('/api/tenants/:id', (req, res) => {
 
 app.patch('/api/tenants/:id/status', (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid tenant ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM tenants WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Tenant workspace not found.' });
+    return;
+  }
   if (id === 1 && req.body?.status === 'Suspended') {
     res.status(400).json({ error: 'Primary HQ Tenant (#1) cannot be suspended.' });
     return;
   }
   const status = req.body?.status === 'Suspended' ? 'Suspended' : 'Active';
   db.prepare('UPDATE tenants SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date().toISOString(), id);
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'STATUS', 'Tenants', `Set tenant #${id} status to ${status}`, id);
   broadcastWs('tenant:updated', { id });
   const updated = db.prepare('SELECT * FROM tenants WHERE id = ?').get(id) as Record<string, unknown>;
@@ -4441,19 +4452,35 @@ app.patch('/api/tenants/:id/status', (req, res) => {
 
 app.delete('/api/tenants/:id', (req, res) => {
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid tenant ID.' });
+    return;
+  }
   if (id === 1) {
     res.status(400).json({ error: 'Primary HQ Tenant (#1) cannot be deleted.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM tenants WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Tenant workspace not found.' });
     return;
   }
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM journal_lines WHERE entry_id IN (SELECT id FROM journal_entries WHERE tenant_id = ?)').run(id);
     db.prepare('DELETE FROM chat_messages WHERE channel_id IN (SELECT id FROM chat_channels WHERE tenant_id = ?)').run(id);
+    db.prepare('DELETE FROM auth_sessions WHERE tenant_id = ?').run(id);
+    db.prepare('DELETE FROM biometric_credentials WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ?)').run(id);
+    db.prepare('DELETE FROM password_reset_tokens WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ?)').run(id);
+    db.prepare('DELETE FROM notification_channels WHERE tenant_id = ?').run(id);
+    db.prepare('DELETE FROM notification_logs WHERE tenant_id = ?').run(id);
+    db.prepare('DELETE FROM rbac_action_permissions WHERE tenant_id = ?').run(id);
     for (const tbl of TENANT_SCOPED_TABLES) {
       db.prepare(`DELETE FROM ${tbl} WHERE tenant_id = ?`).run(id);
     }
     db.prepare('DELETE FROM tenants WHERE id = ?').run(id);
   });
   tx();
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'DELETE', 'Tenants', `Deleted tenant workspace #${id}`, 1);
   broadcastWs('tenant:updated', { id });
   res.json({ ok: true });
@@ -4561,7 +4588,11 @@ app.put('/api/company-settings', (req, res) => {
       now
     );
   } else {
-    const cur = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tid) as Record<string, unknown>;
+    const cur = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tid) as Record<string, unknown> | undefined;
+    if (!cur) {
+      res.status(404).json({ error: `Tenant workspace #${tid} not found.` });
+      return;
+    }
     const encPass = resolveSmtpPass(b.smtp_pass, cur.smtp_pass);
     const nextLogo = resolvePreservedAsset(b.logo_data, cur.logo_data, b.clear_logo_data);
     const nextStamp = resolvePreservedAsset(b.stamp_data, cur.stamp_data, b.clear_stamp_data);
@@ -4655,16 +4686,34 @@ app.put('/api/rbac/permissions/:role', (req, res) => {
   res.json({ role: roleName, permissions: perms });
 });
 
-// Users
+// Users & Admin Staff Registration (Name + Photo + Account Sync)
+const USER_SELECT_WITH_PHOTO_COLS = `
+  u.id, u.tenant_id, u.employee_code, u.full_name, u.email, u.department, u.job_title, u.role, u.status,
+  u.mfa_enabled, u.preferred_language, u.failed_login_attempts, u.locked_until, u.last_login, u.created_at,
+  COALESCE(
+    NULLIF(u.photo_data, ''),
+    COALESCE(
+      (SELECT e.photo_data FROM employees e
+       WHERE e.tenant_id = u.tenant_id AND (e.employee_id = u.employee_code OR lower(e.email) = lower(u.email))
+       ORDER BY e.id DESC LIMIT 1),
+      ''
+    ),
+    ''
+  ) AS photo_data
+`;
+
+function getUserAccountWithPhoto(userId: number) {
+  return db.prepare(`SELECT ${USER_SELECT_WITH_PHOTO_COLS} FROM users u WHERE u.id = ?`).get(userId);
+}
+
 app.get('/api/users', (req, res) => {
   const tid = getTenantId(req);
   const rows = db
     .prepare(
-      `SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status,
-              mfa_enabled, failed_login_attempts, locked_until, last_login, created_at
-       FROM users
-       WHERE tenant_id = ? OR role = 'System Administrator'
-       ORDER BY id DESC`
+      `SELECT ${USER_SELECT_WITH_PHOTO_COLS}
+       FROM users u
+       WHERE u.tenant_id = ? OR u.role = 'System Administrator'
+       ORDER BY u.id DESC`
     )
     .all(tid);
   res.json(rows);
@@ -4673,10 +4722,11 @@ app.get('/api/users', (req, res) => {
 app.post('/api/users', (req, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'create corporate user accounts')) return;
   const tid = getTenantId(req);
-  const b = req.body || {};
+  const b = (req.body || {}) as Record<string, unknown>;
   const cleanEmail = String(b.email || '').trim().toLowerCase();
   const fullName = String(b.full_name || '').trim() || deriveDisplayNameFromEmail(cleanEmail);
   const rawPw = String(b.password || '');
+  const photoData = typeof b.photo_data === 'string' && b.photo_data.trim() ? b.photo_data.trim() : '';
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     res.status(400).json({ error: 'Please provide a valid corporate email address.' });
@@ -4684,6 +4734,10 @@ app.post('/api/users', (req, res) => {
   }
   if (!fullName || fullName.length < 2) {
     res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
+    return;
+  }
+  if (photoData && photoData.length > 5_000_000) {
+    res.status(400).json({ error: 'Staff photo is too large. Please upload an image under 3 MB.' });
     return;
   }
   const pwErr = validatePasswordStrength(rawPw);
@@ -4699,39 +4753,60 @@ app.post('/api/users', (req, res) => {
 
   const now = new Date().toISOString();
   const matchedEmp = db
-    .prepare('SELECT id, employee_id, department, job_title FROM employees WHERE lower(email) = lower(?) AND tenant_id = ? LIMIT 1')
+    .prepare('SELECT id, employee_id, department, job_title, photo_data FROM employees WHERE lower(email) = lower(?) AND tenant_id = ? LIMIT 1')
     .get(cleanEmail, tid) as
-    | { id: number; employee_id: string; department: string; job_title: string }
+    | { id: number; employee_id: string; department: string; job_title: string; photo_data?: string }
     | undefined;
   const code = String(b.employee_code || matchedEmp?.employee_id || allocateNextUserEmployeeCode()).trim();
   const department = String(b.department || matchedEmp?.department || 'Operations').trim() || 'Operations';
   const jobTitle = String(b.job_title || matchedEmp?.job_title || 'Staff').trim() || 'Staff';
   const role = String(b.role || 'Employee').trim() || 'Employee';
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_ACTION_PERMISSIONS, role)) {
+    res.status(400).json({ error: `Invalid role "${role}".` });
+    return;
+  }
+  const resolvedPhoto = photoData || String(matchedEmp?.photo_data || '');
 
   try {
     const newId = db.transaction(() => {
       const info = db
         .prepare(
-          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, password_changed_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, photo_data, password_changed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?)`
         )
-        .run(tid, code, fullName, cleanEmail, hashPassword(rawPw), department, jobTitle, role, now, now);
+        .run(tid, code, fullName, cleanEmail, hashPassword(rawPw), department, jobTitle, role, resolvedPhoto, now, now);
       if (!matchedEmp && !db.prepare('SELECT 1 FROM employees WHERE employee_id = ?').get(code)) {
         db.prepare(
           `INSERT INTO employees (
-            tenant_id, employee_id, full_name, email, department, job_title, employment_type,
-            start_date, basic_salary, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
-        ).run(tid, code, fullName, cleanEmail, department, jobTitle, eatToday(), now);
+            tenant_id, employee_id, full_name, phone, email, department, job_title, employment_type,
+            start_date, basic_salary, photo_data, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Permanent', ?, ?, ?, 'Active', ?)`
+        ).run(
+          tid,
+          code,
+          fullName,
+          String(b.phone || '').trim(),
+          cleanEmail,
+          department,
+          jobTitle,
+          eatToday(),
+          Number(b.basic_salary) || 0,
+          resolvedPhoto,
+          now
+        );
+      } else if (matchedEmp && photoData) {
+        db.prepare('UPDATE employees SET full_name = ?, department = ?, job_title = ?, photo_data = ? WHERE id = ?').run(
+          fullName,
+          department,
+          jobTitle,
+          photoData,
+          matchedEmp.id
+        );
       }
       return Number(info.lastInsertRowid);
     })();
-    const created = db
-      .prepare(
-        'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
-      )
-      .get(newId);
-    logAudit(req, 'CREATE', 'Users', `Created user ${cleanEmail} (${role})`, tid);
+    const created = getUserAccountWithPhoto(newId);
+    logAudit(req, 'CREATE', 'Users', `Registered staff user ${fullName} <${cleanEmail}> (${role})${resolvedPhoto ? ' with photo' : ''}`, tid);
     checkpointDatabase('PASSIVE');
     void dispatchNotification(tid, {
       event_type: 'USER_REGISTER',
@@ -4747,9 +4822,155 @@ app.post('/api/users', (req, res) => {
   }
 });
 
+app.put('/api/users/:id', (req: AuthedRequest, res) => {
+  if (!requireRole(req, res, USER_ADMIN_ROLES, 'update staff name, photo, and user account details')) return;
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as
+    | {
+        id: number;
+        tenant_id: number;
+        employee_code: string;
+        full_name: string;
+        email: string;
+        department: string;
+        job_title: string;
+        role: string;
+        status: string;
+        photo_data?: string;
+      }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+
+  const b = (req.body || {}) as Record<string, unknown>;
+  const nextFullName = b.full_name !== undefined ? String(b.full_name).trim() : existing.full_name;
+  const nextEmail = b.email !== undefined ? String(b.email).trim().toLowerCase() : existing.email.toLowerCase();
+  const nextDept = b.department !== undefined ? String(b.department || 'Operations').trim() || 'Operations' : existing.department;
+  const nextJobTitle = b.job_title !== undefined ? String(b.job_title || 'Staff').trim() || 'Staff' : existing.job_title;
+  const nextRole = b.role !== undefined ? String(b.role).trim() : existing.role;
+  const nextStatus = b.status === 'Suspended' ? 'Suspended' : b.status === 'Active' ? 'Active' : existing.status;
+
+  if (!nextFullName || nextFullName.length < 2) {
+    res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+    res.status(400).json({ error: 'Please provide a valid corporate email address.' });
+    return;
+  }
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_ACTION_PERMISSIONS, nextRole)) {
+    res.status(400).json({ error: `Invalid role "${nextRole}".` });
+    return;
+  }
+
+  const duplicateEmail = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id != ?').get(nextEmail, id);
+  if (duplicateEmail) {
+    res.status(409).json({ error: 'Another user account already uses this email address.' });
+    return;
+  }
+
+  const isTopAdmin = existing.role === 'System Administrator' || existing.role === 'Super Administrator';
+  const staysTopAdmin = nextRole === 'System Administrator' || nextRole === 'Super Administrator';
+  if (isTopAdmin && (!staysTopAdmin || nextStatus === 'Suspended')) {
+    const otherActiveAdmins = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM users WHERE id != ? AND status = 'Active' AND role IN ('System Administrator', 'Super Administrator')"
+        )
+        .get(id) as { c: number }
+    ).c;
+    if (otherActiveAdmins === 0) {
+      res.status(400).json({
+        error: 'Cannot demote or suspend the sole active System / Super Administrator account.',
+      });
+      return;
+    }
+  }
+
+  const nextPhotoData =
+    b.clear_photo === true
+      ? ''
+      : typeof b.photo_data === 'string' && b.photo_data.trim()
+        ? b.photo_data.trim()
+        : String(existing.photo_data || '');
+  if (nextPhotoData && nextPhotoData.length > 5_000_000) {
+    res.status(400).json({ error: 'Staff photo is too large. Please upload an image under 3 MB.' });
+    return;
+  }
+
+  const userTid = Number(existing.tenant_id || getTenantId(req) || 1);
+  const now = new Date().toISOString();
+
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE users
+       SET full_name = ?, email = ?, department = ?, job_title = ?, role = ?, status = ?, photo_data = ?
+       WHERE id = ?`
+    ).run(nextFullName, nextEmail, nextDept, nextJobTitle, nextRole, nextStatus, nextPhotoData, id);
+
+    if (nextStatus === 'Suspended') {
+      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
+    }
+
+    const empRow = db
+      .prepare(
+        `SELECT id, employee_id, photo_data FROM employees
+         WHERE tenant_id = ? AND (employee_id = ? OR lower(email) = lower(?) OR lower(email) = lower(?))
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(userTid, existing.employee_code, existing.email, nextEmail) as
+      | { id: number; employee_id: string; photo_data?: string }
+      | undefined;
+
+    if (empRow) {
+      const syncedEmpPhoto =
+        b.clear_photo === true
+          ? ''
+          : nextPhotoData || String(empRow.photo_data || '');
+      db.prepare(
+        `UPDATE employees SET full_name = ?, email = ?, department = ?, job_title = ?, photo_data = ?, status = ? WHERE id = ?`
+      ).run(nextFullName, nextEmail, nextDept, nextJobTitle, syncedEmpPhoto, nextStatus, empRow.id);
+      if (syncedEmpPhoto !== nextPhotoData && !nextPhotoData && syncedEmpPhoto) {
+        db.prepare('UPDATE users SET photo_data = ? WHERE id = ?').run(syncedEmpPhoto, id);
+      }
+      const empCode = empRow.employee_id;
+      db.prepare('UPDATE attendance_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, userTid, empCode);
+      db.prepare('UPDATE staff_schedules SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, nextDept, userTid, empCode);
+      db.prepare('UPDATE staff_schedules SET replacement_employee_name = ? WHERE tenant_id = ? AND replacement_employee_id = ?').run(nextFullName, userTid, empCode);
+      db.prepare('UPDATE payroll_records SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, userTid, empCode);
+      db.prepare('UPDATE leaves SET employee_name = ?, department = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, userTid, empCode);
+      db.prepare('UPDATE assets_uniforms SET employee_name = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, userTid, empCode);
+      db.prepare('UPDATE company_form_submissions SET employee_name = ?, department_name = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, userTid, empCode);
+      db.prepare('UPDATE departments SET manager_name = ? WHERE tenant_id = ? AND manager_employee_id = ?').run(nextFullName, userTid, empCode);
+    } else if (!db.prepare('SELECT 1 FROM employees WHERE employee_id = ?').get(existing.employee_code)) {
+      db.prepare(
+        `INSERT INTO employees (
+          tenant_id, employee_id, full_name, email, department, job_title, employment_type,
+          start_date, basic_salary, photo_data, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, ?, ?, ?)`
+      ).run(userTid, existing.employee_code, nextFullName, nextEmail, nextDept, nextJobTitle, eatToday(), nextPhotoData, nextStatus, now);
+    }
+  })();
+
+  const updated = getUserAccountWithPhoto(id);
+  logAudit(req, 'UPDATE', 'Users', `Updated staff profile "${nextFullName}" <${nextEmail}> (${nextRole})`, userTid);
+  checkpointDatabase('PASSIVE');
+  res.json(updated);
+});
+
 app.put('/api/users/:id/password', (req, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'set or reset user passwords')) return;
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
   const target = db.prepare('SELECT id, email, full_name, tenant_id FROM users WHERE id = ?').get(id) as
     | { id: number; email: string; full_name: string; tenant_id: number }
     | undefined;
@@ -4770,11 +4991,7 @@ app.put('/api/users/:id/password', (req, res) => {
     ).run(hashPassword(newPw), now, id);
     db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
   })();
-  const updated = db
-    .prepare(
-      'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
-    )
-    .get(id);
+  const updated = getUserAccountWithPhoto(id);
   logAudit(req, 'PASSWORD_RESET_ADMIN', 'Security', `Administrator updated password for ${target.email}`, target.tenant_id || 1);
   checkpointDatabase('PASSIVE');
   res.json(updated);
@@ -4783,20 +5000,60 @@ app.put('/api/users/:id/password', (req, res) => {
 app.patch('/api/users/:id/status', (req, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'modify user roles or status')) return;
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const target = db.prepare('SELECT id, role, status, email FROM users WHERE id = ?').get(id) as
+    | { id: number; role: string; status: string; email: string }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+
   const { status, role } = req.body || {};
-  if (status) {
-    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(status, id);
-    if (status === 'Suspended') {
+  const nextStatus = status !== undefined ? String(status).trim() : target.status;
+  const nextRole = role !== undefined ? String(role).trim() : target.role;
+
+  if (status !== undefined && nextStatus !== 'Active' && nextStatus !== 'Suspended') {
+    res.status(400).json({ error: 'Status must be Active or Suspended.' });
+    return;
+  }
+  if (role !== undefined && !Object.prototype.hasOwnProperty.call(DEFAULT_ACTION_PERMISSIONS, nextRole)) {
+    res.status(400).json({ error: `Invalid role "${nextRole}".` });
+    return;
+  }
+
+  const isTopAdmin = target.role === 'System Administrator' || target.role === 'Super Administrator';
+  const staysTopAdmin = nextRole === 'System Administrator' || nextRole === 'Super Administrator';
+  if (isTopAdmin && (!staysTopAdmin || nextStatus === 'Suspended')) {
+    const otherActiveAdmins = (
+      db
+        .prepare(
+          "SELECT COUNT(*) as c FROM users WHERE id != ? AND status = 'Active' AND role IN ('System Administrator', 'Super Administrator')"
+        )
+        .get(id) as { c: number }
+    ).c;
+    if (otherActiveAdmins === 0) {
+      res.status(400).json({
+        error: 'Cannot suspend or demote the sole active System / Super Administrator account.',
+      });
+      return;
+    }
+  }
+
+  if (status !== undefined) {
+    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(nextStatus, id);
+    if (nextStatus === 'Suspended') {
       db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
     }
   }
-  if (role) db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, id);
-  const updated = db
-    .prepare(
-      'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
-    )
-    .get(id);
-  logAudit(req, 'UPDATE', 'Users', `Updated user #${id} role/status`);
+  if (role !== undefined) {
+    db.prepare('UPDATE users SET role = ? WHERE id = ?').run(nextRole, id);
+  }
+  const updated = getUserAccountWithPhoto(id);
+  logAudit(req, 'UPDATE', 'Users', `Updated user #${id} (${target.email}) role=${nextRole}, status=${nextStatus}`);
   checkpointDatabase('PASSIVE');
   res.json(updated);
 });
@@ -4804,12 +5061,17 @@ app.patch('/api/users/:id/status', (req, res) => {
 app.post('/api/users/:id/unlock', (req, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'unlock user accounts')) return;
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
   db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?').run(id);
-  const updated = db
-    .prepare(
-      'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
-    )
-    .get(id);
+  const updated = getUserAccountWithPhoto(id);
   logAudit(req, 'UNLOCK', 'Security', `Cleared login lockout for user #${id}`);
   checkpointDatabase('PASSIVE');
   res.json(updated);
@@ -4848,9 +5110,17 @@ app.post('/api/users/purge-email-users', (req: AuthedRequest, res) => {
   res.json({ ok: true, deletedCount, currentUserRemoved });
 });
 
-app.delete('/api/users/:id', (req, res) => {
+app.delete('/api/users/:id', (req: AuthedRequest, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'delete user accounts')) return;
   const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+  if (req.authUser?.id === id) {
+    res.status(400).json({ error: 'You cannot delete your own currently signed-in administrator account.' });
+    return;
+  }
   const actorRole = getActorRole(req);
   const target = db.prepare('SELECT role, email FROM users WHERE id = ?').get(id) as
     | { role?: string; email?: string }
@@ -4859,17 +5129,21 @@ app.delete('/api/users/:id', (req, res) => {
     res.status(404).json({ error: 'User account not found.' });
     return;
   }
-  if (target.role === 'System Administrator' && !PURGE_USERS_ROLES.has(actorRole)) {
-    const sysCount = (db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'System Administrator'").get() as { c: number }).c;
-    if (sysCount <= 1) {
-      res.status(400).json({ error: 'Cannot delete the sole System Administrator account.' });
+  if ((target.role === 'System Administrator' || target.role === 'Super Administrator') && !PURGE_USERS_ROLES.has(actorRole)) {
+    const adminCount = (
+      db.prepare("SELECT COUNT(*) as c FROM users WHERE role IN ('System Administrator', 'Super Administrator')").get() as { c: number }
+    ).c;
+    if (adminCount <= 1) {
+      res.status(400).json({ error: 'Cannot delete the sole System / Super Administrator account.' });
       return;
     }
   }
-  db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
-  db.prepare('DELETE FROM biometric_credentials WHERE user_id = ?').run(id);
-  db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(id);
-  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM biometric_credentials WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  })();
   logAudit(req, 'DELETE', 'Users', `Removed user #${id} (${target.email || ''})`);
   checkpointDatabase('PASSIVE');
   res.json({ ok: true });
@@ -5100,7 +5374,14 @@ app.put('/api/employees/:id', (req, res) => {
       db.prepare('UPDATE assets_uniforms SET employee_name = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, tid, code);
       db.prepare('UPDATE company_form_submissions SET employee_name = ?, department_name = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
       db.prepare('UPDATE departments SET manager_name = ? WHERE tenant_id = ? AND manager_employee_id = ?').run(nextFullName, tid, code);
-      db.prepare('UPDATE users SET full_name = ?, department = ?, job_title = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, nextJobTitle, tid, code);
+      db.prepare('UPDATE users SET full_name = ?, department = ?, job_title = ?, photo_data = ? WHERE tenant_id = ? AND employee_code = ?').run(
+        nextFullName,
+        nextDept,
+        nextJobTitle,
+        nextPhotoData,
+        tid,
+        code
+      );
     }
 
     if (loginPassword && nextEmail) {
@@ -14647,6 +14928,7 @@ app.put('/api/notifications/channels', (req, res) => {
     tid
   );
   const updated = getNotificationChannelConfig(tid);
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'UPDATE', 'Notifications', `Updated multi-channel notification config (Tenant #${tid})`, tid);
   res.json({
     ...updated,
@@ -15538,8 +15820,16 @@ app.post('/api/i18n/translate', async (req: AuthedRequest, res) => {
 // Admin Tools & Backups
 app.post('/api/admin/test-smtp', async (req, res) => {
   const { smtp_host, smtp_port } = req.body || {};
-  const host = String(smtp_host || '127.0.0.1');
+  const host = String(smtp_host || '').trim();
   const port = Number(smtp_port) || 587;
+  if (!host) {
+    res.status(400).json({ error: 'Please enter an SMTP host before testing the connection.' });
+    return;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    res.status(400).json({ error: 'SMTP port must be a valid TCP port (1–65535).' });
+    return;
+  }
   const probe = await tcpProbe(host, port, 1800);
   res.json(probe);
 });
@@ -15562,6 +15852,7 @@ app.post('/api/admin/clear-demo', (req, res) => {
     }
   });
   tx();
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'CLEAR', 'Admin', `Cleared operational records for Tenant #${tid}`, tid);
   res.json({ ok: true });
 });
@@ -15577,7 +15868,7 @@ app.get('/api/backup/export', (_req, res) => {
     'purchasing_orders', 'crm_deals', 'sales_orders', 'ledger_accounts',
     'journal_entries', 'journal_lines', 'finance_vouchers', 'finance_budgets',
     'assets_uniforms', 'vehicles', 'equipment_maintenance', 'chat_channels',
-    'chat_messages', 'audit_logs',
+    'chat_messages', 'audit_logs', 'notification_channels', 'notification_logs', 'rbac_action_permissions',
   ];
   const dump: Record<string, unknown[]> = {};
   for (const t of tables) {
@@ -15599,28 +15890,49 @@ const ALLOWED_RESTORE_TABLES = new Set([
 
 app.post('/api/backup/restore', (req, res) => {
   const payload = req.body?.tables || req.body || {};
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    res.status(400).json({ error: 'Invalid backup JSON payload.' });
+    return;
+  }
+  const restoreEntries = Object.entries(payload).filter(([table, rows]) => Array.isArray(rows) && ALLOWED_RESTORE_TABLES.has(table));
+  if (restoreEntries.length === 0) {
+    res.status(400).json({ error: 'No recognized backup tables found in payload.' });
+    return;
+  }
   const restoredCounts: Record<string, number> = {};
-  const tx = db.transaction(() => {
-    for (const [table, rows] of Object.entries(payload)) {
-      if (!Array.isArray(rows) || !ALLOWED_RESTORE_TABLES.has(table)) continue;
-      db.exec(`DELETE FROM ${table}`);
-      if (rows.length === 0) {
-        restoredCounts[table] = 0;
-        continue;
+  db.pragma('foreign_keys = OFF');
+  try {
+    const tx = db.transaction(() => {
+      for (const [table, rows] of restoreEntries) {
+        if (!Array.isArray(rows)) continue;
+        db.exec(`DELETE FROM ${table}`);
+        if (rows.length === 0) {
+          restoredCounts[table] = 0;
+          continue;
+        }
+        const cols = Object.keys(rows[0] as Record<string, unknown>).filter((c) => /^[a-z0-9_]+$/.test(c));
+        if (cols.length === 0) {
+          restoredCounts[table] = 0;
+          continue;
+        }
+        const placeholders = cols.map(() => '?').join(', ');
+        const stmt = db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`);
+        for (const r of rows) {
+          const rec = r as Record<string, unknown>;
+          stmt.run(...cols.map((c) => rec[c] ?? null));
+        }
+        restoredCounts[table] = rows.length;
       }
-      const cols = Object.keys(rows[0] as Record<string, unknown>).filter((c) => /^[a-z0-9_]+$/.test(c));
-      const placeholders = cols.map(() => '?').join(', ');
-      const stmt = db.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})`);
-      for (const r of rows) {
-        const rec = r as Record<string, unknown>;
-        stmt.run(...cols.map((c) => rec[c] ?? null));
-      }
-      restoredCounts[table] = rows.length;
-    }
-  });
-  tx();
-  logAudit(req, 'RESTORE', 'Sync', `Restored ${Object.keys(restoredCounts).length} database tables from JSON backup`);
-  res.json({ ok: true, restoredCounts });
+    });
+    tx();
+    checkpointDatabase('PASSIVE');
+    logAudit(req, 'RESTORE', 'Sync', `Restored ${Object.keys(restoredCounts).length} database tables from JSON backup`);
+    res.json({ ok: true, restoredCounts });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to restore database backup.' });
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 });
 
 // Automated SQLite Snapshots (.db) Management

@@ -162,9 +162,15 @@ export const AdminAppDownloadsTab: React.FC = () => {
         },
         body: buf,
       });
-      const json = (await res.json()) as AppReleaseRecord & { error?: string };
-      if (!res.ok) {
-        throw new Error(json.error || 'Installer upload failed.');
+      const rawText = await res.text();
+      let json: (AppReleaseRecord & { error?: string }) | null = null;
+      try {
+        json = rawText ? (JSON.parse(rawText) as AppReleaseRecord & { error?: string }) : null;
+      } catch {
+        json = null;
+      }
+      if (!res.ok || !json) {
+        throw new Error(json?.error || rawText.slice(0, 180) || `Installer upload failed (${res.status}).`);
       }
       setUploadFile(null);
       setUploadSha256('');

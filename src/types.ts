@@ -105,6 +105,7 @@ export interface UserAccount {
   job_title: string;
   role: UserRole;
   status: 'Active' | 'Suspended';
+  photo_data?: string;
   mfa_enabled?: number | boolean;
   preferred_language?: string;
   failed_login_attempts?: number;
