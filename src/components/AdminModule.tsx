@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
 import { AdminAppDownloadsTab } from './AdminAppDownloadsTab';
+import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
 import { useI18n } from '../i18n/I18nProvider';
 import { EN_DICTIONARY, STATIC_LOCALE_CODES, WORLD_LANGUAGES, findWorldLanguage } from '../i18n/languages';
@@ -3869,6 +3870,15 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="lg:col-span-12">
+            <LocalDiskSyncCard
+              onRestored={async () => {
+                await loadAdminData();
+                await onRefreshDashboard();
+              }}
+            />
           </div>
 
           {/* Multi-Channel Notifications (Telegram Bot & Webhook) */}

@@ -11,6 +11,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import QRCode from 'qrcode';
+import JSZip from 'jszip';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -15857,24 +15858,472 @@ app.post('/api/admin/clear-demo', (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/backup/export', (_req, res) => {
-  const tables = [
-    'tenants', 'company_settings', 'users', 'biometric_credentials', 'employees', 'salary_records', 'shifts', 'departments', 'staff_schedules',
-    'holidays_calendar', 'workforce_rules', 'ot_settings', 'payroll_rules',
-    'payroll_records', 'payroll_runs', 'devices', 'biometric_auth_logs', 'staff_fingerprints', 'authorized_company_devices', 'company_device_security', 'attendance_records', 'leaves',
-    'company_documents', 'imported_files', 'company_form_templates', 'company_form_submissions',
-    'gate_passes', 'department_approvals', 'materials', 'material_requests',
-    'grn_records', 'gin_records', 'inventory_movements', 'procurement_records',
-    'purchasing_orders', 'crm_deals', 'sales_orders', 'ledger_accounts',
-    'journal_entries', 'journal_lines', 'finance_vouchers', 'finance_budgets',
-    'assets_uniforms', 'vehicles', 'equipment_maintenance', 'chat_channels',
-    'chat_messages', 'audit_logs', 'notification_channels', 'notification_logs', 'rbac_action_permissions',
-  ];
+const BACKUP_EXPORT_TABLES = [
+  'tenants', 'company_settings', 'users', 'biometric_credentials', 'employees', 'salary_records', 'shifts', 'departments', 'staff_schedules',
+  'holidays_calendar', 'workforce_rules', 'ot_settings', 'payroll_rules',
+  'payroll_records', 'payroll_runs', 'devices', 'biometric_auth_logs', 'staff_fingerprints', 'authorized_company_devices', 'company_device_security', 'attendance_records', 'leaves',
+  'company_documents', 'imported_files', 'company_form_templates', 'company_form_submissions',
+  'gate_passes', 'department_approvals', 'materials', 'material_requests',
+  'grn_records', 'gin_records', 'inventory_movements', 'procurement_records',
+  'purchasing_orders', 'crm_deals', 'sales_orders', 'ledger_accounts',
+  'journal_entries', 'journal_lines', 'finance_vouchers', 'finance_budgets',
+  'assets_uniforms', 'vehicles', 'equipment_maintenance', 'chat_channels',
+  'chat_messages', 'audit_logs', 'notification_channels', 'notification_logs', 'rbac_action_permissions',
+];
+
+function collectFullBackupDump(): { exported_at: string; tables: Record<string, unknown[]> } {
   const dump: Record<string, unknown[]> = {};
-  for (const t of tables) {
+  for (const t of BACKUP_EXPORT_TABLES) {
     dump[t] = db.prepare(`SELECT * FROM ${t}`).all();
   }
-  res.json({ exported_at: new Date().toISOString(), tables: dump });
+  return { exported_at: new Date().toISOString(), tables: dump };
+}
+
+function sanitizeLocalFilePart(raw: string, fallback = 'item'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 72);
+  return cleaned || fallback;
+}
+
+function mimeToExtension(mime: string, fallback = 'bin'): string {
+  const m = String(mime || '').toLowerCase().split(';')[0].trim();
+  if (m === 'image/png') return 'png';
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+  if (m === 'image/webp') return 'webp';
+  if (m === 'image/gif') return 'gif';
+  if (m === 'image/svg+xml') return 'svg';
+  if (m === 'application/pdf') return 'pdf';
+  if (m === 'text/plain') return 'txt';
+  if (m === 'text/csv') return 'csv';
+  if (m === 'text/html') return 'html';
+  if (m === 'application/json') return 'json';
+  if (m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (m === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'xlsx';
+  return fallback;
+}
+
+function decodeDataUrlOrBase64(rawValue: string): { buffer: Buffer; mime: string } | null {
+  const val = String(rawValue || '').trim();
+  if (!val) return null;
+  const match = val.match(/^data:([^;,]+)?(?:;charset=[^;,]+)?;base64,([A-Za-z0-9+/=\r\n]+)$/i);
+  if (match) {
+    const mime = (match[1] || 'application/octet-stream').trim().toLowerCase();
+    const b64 = match[2].replace(/\s+/g, '');
+    try {
+      const buffer = Buffer.from(b64, 'base64');
+      return buffer.length > 0 ? { buffer, mime } : null;
+    } catch {
+      return null;
+    }
+  }
+  const svgMatch = val.match(/^data:image\/svg\+xml[^,]*,([\s\S]+)$/i);
+  if (svgMatch) {
+    try {
+      const decoded = decodeURIComponent(svgMatch[1]);
+      return { buffer: Buffer.from(decoded, 'utf8'), mime: 'image/svg+xml' };
+    } catch {
+      return { buffer: Buffer.from(svgMatch[1], 'utf8'), mime: 'image/svg+xml' };
+    }
+  }
+  return null;
+}
+
+function csvEscapeCell(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  const str = typeof val === 'string' ? val : JSON.stringify(val);
+  if (/^data:[^;,]+/i.test(str) && str.length > 180) {
+    return '[Binary data extracted to images/ or files/ folder]';
+  }
+  const sanitized = /^[=+\-@]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n]/.test(sanitized)) {
+    return `"${sanitized.replace(/"/g, '""')}"`;
+  }
+  return sanitized;
+}
+
+interface PackedPlatformFile {
+  path: string;
+  encoding: 'utf8' | 'base64';
+  content: string;
+  mime_type: string;
+  size_bytes: number;
+  category: 'database' | 'table' | 'image' | 'file' | 'docs';
+}
+
+async function buildFullPlatformLocalPack(): Promise<{
+  folder_name: string;
+  generated_at: string;
+  summary: {
+    total_tables_with_rows: number;
+    total_records: number;
+    total_images: number;
+    total_documents_and_files: number;
+    total_pack_files: number;
+    total_bytes: number;
+  };
+  files: PackedPlatformFile[];
+}> {
+  checkpointDatabase('PASSIVE');
+  const dump = collectFullBackupDump();
+  const stamp = dump.exported_at.slice(0, 10);
+  const folderName = `SevenSunday-Local-Data-${stamp}`;
+  const files: PackedPlatformFile[] = [];
+  const usedPaths = new Set<string>();
+
+  const reservePath = (candidate: string): string => {
+    const clean = candidate.replace(/^\/+/, '');
+    if (!usedPaths.has(clean)) {
+      usedPaths.add(clean);
+      return clean;
+    }
+    const dot = clean.lastIndexOf('.');
+    const base = dot > clean.lastIndexOf('/') ? clean.slice(0, dot) : clean;
+    const ext = dot > clean.lastIndexOf('/') ? clean.slice(dot) : '';
+    let n = 2;
+    while (usedPaths.has(`${base}_${n}${ext}`)) n += 1;
+    const next = `${base}_${n}${ext}`;
+    usedPaths.add(next);
+    return next;
+  };
+
+  const addUtf8File = (relPath: string, content: string, mimeType: string, category: PackedPlatformFile['category']) => {
+    const finalPath = reservePath(relPath);
+    const bytes = Buffer.byteLength(content, 'utf8');
+    files.push({
+      path: finalPath,
+      encoding: 'utf8',
+      content,
+      mime_type: mimeType,
+      size_bytes: bytes,
+      category,
+    });
+    return finalPath;
+  };
+
+  const addBufferFile = (relPath: string, buffer: Buffer, mimeType: string, category: PackedPlatformFile['category']) => {
+    const finalPath = reservePath(relPath);
+    files.push({
+      path: finalPath,
+      encoding: 'base64',
+      content: buffer.toString('base64'),
+      mime_type: mimeType,
+      size_bytes: buffer.length,
+      category,
+    });
+    return finalPath;
+  };
+
+  let totalImages = 0;
+  let totalDocs = 0;
+  const extractedRefMap = new Map<string, string>();
+
+  // 1. Extract Staff & Employee Photos into images/staff-photos/
+  const seenPhotoKeys = new Set<string>();
+  const employees = (dump.tables.employees || []) as Array<Record<string, unknown>>;
+  for (const emp of employees) {
+    const code = sanitizeLocalFilePart(String(emp.employee_id || emp.id || 'EMP'), 'EMP');
+    const name = sanitizeLocalFilePart(String(emp.full_name || 'Staff'), 'Staff');
+    const decoded = decodeDataUrlOrBase64(String(emp.photo_data || ''));
+    if (decoded) {
+      const ext = mimeToExtension(decoded.mime, 'png');
+      const savedPath = addBufferFile(`images/staff-photos/${code}_${name}.${ext}`, decoded.buffer, decoded.mime, 'image');
+      extractedRefMap.set(`emp-photo:${String(emp.id)}`, savedPath);
+      seenPhotoKeys.add(String(emp.employee_id || emp.email || emp.id).toLowerCase());
+      totalImages += 1;
+    }
+    const decodedEdu = decodeDataUrlOrBase64(String(emp.education_doc_data || ''));
+    if (decodedEdu) {
+      const docName = sanitizeLocalFilePart(String(emp.education_doc_name || `${code}_education_doc`), `${code}_education`);
+      const ext = mimeToExtension(decodedEdu.mime, 'pdf');
+      const finalName = docName.includes('.') ? docName : `${docName}.${ext}`;
+      addBufferFile(`files/education-docs/${code}_${finalName}`, decodedEdu.buffer, decodedEdu.mime, 'file');
+      totalDocs += 1;
+    }
+  }
+
+  const users = (dump.tables.users || []) as Array<Record<string, unknown>>;
+  for (const usr of users) {
+    const code = sanitizeLocalFilePart(String(usr.employee_code || usr.id || 'USR'), 'USR');
+    const name = sanitizeLocalFilePart(String(usr.full_name || 'User'), 'User');
+    const key1 = String(usr.employee_code || '').toLowerCase();
+    const key2 = String(usr.email || '').toLowerCase();
+    if ((key1 && seenPhotoKeys.has(key1)) || (key2 && seenPhotoKeys.has(key2))) continue;
+    const decoded = decodeDataUrlOrBase64(String(usr.photo_data || ''));
+    if (decoded) {
+      const ext = mimeToExtension(decoded.mime, 'png');
+      const savedPath = addBufferFile(`images/staff-photos/${code}_${name}.${ext}`, decoded.buffer, decoded.mime, 'image');
+      extractedRefMap.set(`user-photo:${String(usr.id)}`, savedPath);
+      totalImages += 1;
+    }
+  }
+
+  // 2. Extract Company Branding Images (Logo, Stamp, Signature) into images/company-branding/
+  const companySettingsRows = (dump.tables.company_settings || []) as Array<Record<string, unknown>>;
+  for (const cs of companySettingsRows) {
+    const tid = sanitizeLocalFilePart(String(cs.tenant_id || cs.id || '1'), '1');
+    const cname = sanitizeLocalFilePart(String(cs.company_name || 'Company'), 'Company');
+    for (const [field, label] of [
+      ['logo_data', 'logo'],
+      ['stamp_data', 'official-stamp'],
+      ['signature_data', 'authorized-signature'],
+    ] as const) {
+      const decoded = decodeDataUrlOrBase64(String(cs[field] || ''));
+      if (decoded) {
+        const ext = mimeToExtension(decoded.mime, 'png');
+        addBufferFile(`images/company-branding/tenant-${tid}_${cname}_${label}.${ext}`, decoded.buffer, decoded.mime, 'image');
+        totalImages += 1;
+      }
+    }
+  }
+
+  // 3. Extract Imported Files into files/imported-files/
+  const importedFiles = (dump.tables.imported_files || []) as Array<Record<string, unknown>>;
+  for (const imp of importedFiles) {
+    const code = sanitizeLocalFilePart(String(imp.file_code || imp.id || 'FILE'), 'FILE');
+    const origName = String(imp.file_name || imp.title || 'document').trim();
+    const extFromName = path.extname(origName).replace(/[^a-zA-Z0-9.]/g, '');
+    const baseName = sanitizeLocalFilePart(path.basename(origName, path.extname(origName)), 'file');
+    const decoded = decodeDataUrlOrBase64(String(imp.file_data || ''));
+    if (decoded) {
+      const ext = extFromName ? extFromName.replace(/^\./, '') : mimeToExtension(decoded.mime, 'bin');
+      const targetDir = decoded.mime.startsWith('image/') ? 'images/imported-images' : 'files/imported-files';
+      addBufferFile(`${targetDir}/${code}_${baseName}.${ext}`, decoded.buffer, decoded.mime, decoded.mime.startsWith('image/') ? 'image' : 'file');
+      if (decoded.mime.startsWith('image/')) totalImages += 1;
+      else totalDocs += 1;
+    } else if (String(imp.extracted_text || '').trim()) {
+      addUtf8File(`files/imported-files/${code}_${baseName}.txt`, String(imp.extracted_text), 'text/plain', 'file');
+      totalDocs += 1;
+    }
+  }
+
+  // 4. Extract Company Documents into files/company-documents/
+  const companyDocs = (dump.tables.company_documents || []) as Array<Record<string, unknown>>;
+  for (const doc of companyDocs) {
+    const docNo = sanitizeLocalFilePart(String(doc.doc_number || doc.id || 'DOC'), 'DOC');
+    const title = sanitizeLocalFilePart(String(doc.title || 'Document'), 'Document');
+    const textBody = [
+      `Document Number: ${String(doc.doc_number || '')}`,
+      `Title: ${String(doc.title || '')}`,
+      `Category: ${String(doc.category || '')}`,
+      `Department: ${String(doc.department || '')}`,
+      `Issued By: ${String(doc.issued_by || '')}`,
+      `Issue Date: ${String(doc.issue_date || '')}`,
+      `Status: ${String(doc.status || '')}`,
+      `Language: ${String(doc.language || 'en')}`,
+      '',
+      '--- Content ---',
+      String(doc.content || ''),
+      ...(String(doc.translated_content || '').trim()
+        ? ['', '--- Translated Content ---', String(doc.translated_content)]
+        : []),
+    ].join('\n');
+    addUtf8File(`files/company-documents/${docNo}_${title}.txt`, textBody, 'text/plain', 'file');
+    totalDocs += 1;
+  }
+
+  // 5. Extract Any Signatures / Images Embedded in Company Form Submissions
+  const formSubs = (dump.tables.company_form_submissions || []) as Array<Record<string, unknown>>;
+  for (const sub of formSubs) {
+    const subNo = sanitizeLocalFilePart(String(sub.submission_number || sub.id || 'FORM'), 'FORM');
+    const title = sanitizeLocalFilePart(String(sub.form_title || 'Submission'), 'Submission');
+    let parsedData: unknown = sub.form_data_json;
+    try {
+      parsedData = JSON.parse(String(sub.form_data_json || '{}'));
+    } catch {
+      parsedData = sub.form_data_json;
+    }
+    if (parsedData && typeof parsedData === 'object' && !Array.isArray(parsedData)) {
+      for (const [k, v] of Object.entries(parsedData as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          const decoded = decodeDataUrlOrBase64(v);
+          if (decoded && decoded.mime.startsWith('image/')) {
+            const ext = mimeToExtension(decoded.mime, 'png');
+            addBufferFile(
+              `images/form-attachments/${subNo}_${sanitizeLocalFilePart(k, 'attachment')}.${ext}`,
+              decoded.buffer,
+              decoded.mime,
+              'image'
+            );
+            totalImages += 1;
+          }
+        }
+      }
+    }
+    addUtf8File(
+      `files/company-forms/${subNo}_${title}.json`,
+      JSON.stringify({ ...sub, parsed_form_data: parsedData }, null, 2),
+      'application/json',
+      'file'
+    );
+    totalDocs += 1;
+  }
+
+  // 6. Export Readable UTF-8 BOM CSV Sheets for Every Populated Table in tables/
+  let totalTablesWithRows = 0;
+  let totalRecords = 0;
+  for (const [tableName, rows] of Object.entries(dump.tables)) {
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    totalTablesWithRows += 1;
+    totalRecords += rows.length;
+    const rawCols = Object.keys(rows[0] as Record<string, unknown>);
+    const cols =
+      tableName === 'users'
+        ? rawCols.filter((c) => c !== 'password' && c !== 'mfa_secret')
+        : rawCols;
+    const lines = [cols.map((c) => csvEscapeCell(c)).join(',')];
+    for (const row of rows as Array<Record<string, unknown>>) {
+      const cells = cols.map((col) => {
+        if (tableName === 'employees' && col === 'photo_data') {
+          const ref = extractedRefMap.get(`emp-photo:${String(row.id)}`);
+          if (ref) return csvEscapeCell(ref);
+        }
+        if (tableName === 'users' && col === 'photo_data') {
+          const ref = extractedRefMap.get(`user-photo:${String(row.id)}`);
+          if (ref) return csvEscapeCell(ref);
+        }
+        return csvEscapeCell(row[col]);
+      });
+      lines.push(cells.join(','));
+    }
+    addUtf8File(`tables/${tableName}.csv`, '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8', 'table');
+  }
+
+  // 7. Full Database JSON Backup (1-Click Restore Ready)
+  addUtf8File('database/full-database-backup.json', JSON.stringify(dump, null, 2), 'application/json', 'database');
+
+  // 8. Consistent SQLite Binary Snapshot (.db)
+  const tmpSnapName = `sevensunday-pack-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`;
+  const tmpSnapPath = path.join(BACKUP_DIR, tmpSnapName);
+  try {
+    await db.backup(tmpSnapPath);
+    const dbBytes = fs.readFileSync(tmpSnapPath);
+    addBufferFile('database/sevensunday-live.db', dbBytes, 'application/vnd.sqlite3', 'database');
+  } finally {
+    try {
+      if (fs.existsSync(tmpSnapPath)) fs.unlinkSync(tmpSnapPath);
+    } catch {
+      // ignore temp cleanup errors
+    }
+  }
+
+  const totalBytesBeforeDocs = files.reduce((acc, f) => acc + f.size_bytes, 0);
+  const summary = {
+    total_tables_with_rows: totalTablesWithRows,
+    total_records: totalRecords,
+    total_images: totalImages,
+    total_documents_and_files: totalDocs,
+    total_pack_files: files.length + 2,
+    total_bytes: totalBytesBeforeDocs,
+  };
+
+  const readmeContent = [
+    '====================================================================',
+    'SEVEN SUNDAY ETHIOPIA EMS - PERMANENT LOCAL COMPUTER ARCHIVE',
+    '====================================================================',
+    `Generated At : ${dump.exported_at}`,
+    `Folder Name  : ${folderName}`,
+    '',
+    'CONTENTS PACKED IN THIS FOLDER:',
+    `  1. database/full-database-backup.json  -> Complete ${BACKUP_EXPORT_TABLES.length}-table JSON backup (${totalRecords} records).`,
+    '  2. database/sevensunday-live.db        -> Exact SQLite database binary snapshot.',
+    `  3. tables/*.csv                        -> Excel-ready CSV spreadsheets (${totalTablesWithRows} populated tables).`,
+    `  4. images/                             -> ${totalImages} real image files (staff photos, company logo/stamp/signature, attachments).`,
+    `  5. files/                              -> ${totalDocs} company documents, forms, and imported files.`,
+    '  6. manifest.json                       -> Complete file index & verification metadata.',
+    '',
+    'HOW TO RESTORE LATER:',
+    '  - Open Seven Sunday EMS -> Synchronization Center (or System & Company Admin).',
+    '  - Click "Restore JSON Backup" and select database/full-database-backup.json.',
+    '====================================================================',
+  ].join('\r\n');
+
+  addUtf8File('README.txt', readmeContent, 'text/plain;charset=utf-8', 'docs');
+  addUtf8File(
+    'manifest.json',
+    JSON.stringify(
+      {
+        folder_name: folderName,
+        generated_at: dump.exported_at,
+        summary,
+        files: files.map((f) => ({
+          path: f.path,
+          category: f.category,
+          mime_type: f.mime_type,
+          size_bytes: f.size_bytes,
+        })),
+      },
+      null,
+      2
+    ),
+    'application/json',
+    'docs'
+  );
+
+  summary.total_pack_files = files.length;
+  summary.total_bytes = files.reduce((acc, f) => acc + f.size_bytes, 0);
+
+  return {
+    folder_name: folderName,
+    generated_at: dump.exported_at,
+    summary,
+    files,
+  };
+}
+
+app.get('/api/backup/export', (_req, res) => {
+  res.json(collectFullBackupDump());
+});
+
+app.get('/api/backup/export-folder-pack', async (req, res) => {
+  try {
+    const pack = await buildFullPlatformLocalPack();
+    logAudit(
+      req,
+      'EXPORT',
+      'Backup',
+      `Exported full local PC folder pack (${pack.summary.total_pack_files} files, ${pack.summary.total_records} records, ${pack.summary.total_images} images)`
+    );
+    res.json(pack);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to build local folder pack.' });
+  }
+});
+
+app.get('/api/backup/export-archive', async (req, res) => {
+  try {
+    const pack = await buildFullPlatformLocalPack();
+    const zip = new JSZip();
+    const root = zip.folder(pack.folder_name) || zip;
+    for (const file of pack.files) {
+      if (file.encoding === 'base64') {
+        root.file(file.path, file.content, { base64: true });
+      } else {
+        root.file(file.path, file.content);
+      }
+    }
+    const zipBuffer = await zip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    });
+    const archiveFilename = `${pack.folder_name}.zip`;
+    logAudit(
+      req,
+      'EXPORT',
+      'Backup',
+      `Downloaded packed local archive ${archiveFilename} (${pack.summary.total_pack_files} files, ${zipBuffer.length} bytes)`
+    );
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${archiveFilename}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(zipBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create local ZIP archive.' });
+  }
 });
 
 const ALLOWED_RESTORE_TABLES = new Set([

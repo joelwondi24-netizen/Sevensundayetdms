@@ -198,9 +198,15 @@ async function request<T>(
       throw await parseErrorResponse(res);
     }
     if (res.status === 204) {
+      if (!url.startsWith('/api/auth/') && !url.startsWith('/api/backup/')) {
+        window.dispatchEvent(new CustomEvent('sevensunday:data-mutated'));
+      }
       return {} as T;
     }
     const text = await res.text();
+    if (!url.startsWith('/api/auth/') && !url.startsWith('/api/backup/')) {
+      window.dispatchEvent(new CustomEvent('sevensunday:data-mutated'));
+    }
     if (!text) return {} as T;
     return JSON.parse(text) as T;
   } catch (err) {

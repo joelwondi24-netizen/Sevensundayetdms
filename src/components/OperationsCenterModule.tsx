@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, downloadFile, getApiActorHeaders } from '../api';
+import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
 import {
   clearOfflineCache,
@@ -1383,6 +1384,11 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Local Computer Permanent Save (C: / D: Folder & Complete File Pack) - Global Admins */}
+      {isGlobalAdmin && (
+        <LocalDiskSyncCard onRestored={() => loadAll()} />
+      )}
 
       {/* Automated SQLite Snapshots (.db) - Global Admins */}
       {isGlobalAdmin && (
