@@ -2,17 +2,495 @@
   "entities": {
     "HealthCheck": {
       "title": "HealthCheck",
-      "description": "Minimal connectivity probe record for Firebase initialization validation.",
+      "description": "Connectivity probe record for Firebase Firestore initialization and health diagnostics.",
       "type": "object",
       "properties": {
-        "status": {
-          "type": "string",
-          "description": "Probe status indicator",
-          "maxLength": 32
-        }
+        "status": { "type": "string", "maxLength": 32 },
+        "checkedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["status"]
+      "required": ["status", "checkedBy", "updatedAt"]
+    },
+    "AdminRoleRecord": {
+      "title": "AdminRoleRecord",
+      "description": "Authoritative system administrator registry keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["Super Admin", "Administrator"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 200 },
+        "jobTitle": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "Super Admin",
+            "Administrator",
+            "HR Manager",
+            "Accountant",
+            "Store Manager",
+            "Production Manager",
+            "Sales Manager",
+            "Employee",
+            "Viewer"
+          ]
+        },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "photoStoragePath": { "type": "string", "maxLength": 400 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "preferredLanguage": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "uid", "companyId", "department", "fullName", "email", "role", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "EmployeeRecord": {
+      "title": "EmployeeRecord",
+      "description": "HR master employee record referencing Cloud Storage photo and document paths.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeCode": { "type": "string", "maxLength": 64 },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "jobTitle": { "type": "string", "maxLength": 120 },
+        "employmentType": { "type": "string", "maxLength": 64 },
+        "basicSalary": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "On Leave", "Suspended", "Terminated"] },
+        "photoStoragePath": { "type": "string", "maxLength": 400 },
+        "photoUrl": { "type": "string", "maxLength": 1000 },
+        "documentStoragePath": { "type": "string", "maxLength": 400 },
+        "documentUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "employeeCode", "companyId", "department", "fullName", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "DepartmentRecord": {
+      "title": "DepartmentRecord",
+      "description": "Organizational department master record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 160 },
+        "code": { "type": "string", "maxLength": 64 },
+        "managerName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "name", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily workforce attendance and overtime entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 160 },
+        "workDate": { "type": "string", "maxLength": 32 },
+        "clockIn": { "type": "string", "maxLength": 32 },
+        "clockOut": { "type": "string", "maxLength": 32 },
+        "overtimeHours": { "type": "number" },
+        "status": { "type": "string", "enum": ["Present", "Absent", "Late", "Leave", "Approved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "employeeId", "employeeName", "workDate", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "PayrollRecord": {
+      "title": "PayrollRecord",
+      "description": "Ethiopian payroll calculation and disbursement record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 160 },
+        "period": { "type": "string", "maxLength": 64 },
+        "grossPay": { "type": "number" },
+        "netPay": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Approved", "Paid"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "employeeId", "employeeName", "period", "grossPay", "netPay", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "SalaryRecord": {
+      "title": "SalaryRecord",
+      "description": "Employee base salary structure and allowance record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 160 },
+        "basicSalary": { "type": "number" },
+        "allowances": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Active"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "employeeId", "employeeName", "basicSalary", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "BonusRecord": {
+      "title": "BonusRecord",
+      "description": "Employee bonus and incentive record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 160 },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Paid"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "employeeId", "amount", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "PartnerRecord": {
+      "title": "PartnerRecord",
+      "description": "Customer or supplier directory record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "name": { "type": "string", "maxLength": 200 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "tinNumber": { "type": "string", "maxLength": 64 },
+        "documentStoragePath": { "type": "string", "maxLength": 400 },
+        "documentUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "name", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "ProductRecord": {
+      "title": "ProductRecord",
+      "description": "Product and SKU catalog record with Cloud Storage image reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "unitCost": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "imageStoragePath": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Active", "Discontinued"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "sku", "name", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "ProductCategoryRecord": {
+      "title": "ProductCategoryRecord",
+      "description": "Product and inventory category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "name", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "InventoryRecord": {
+      "title": "InventoryRecord",
+      "description": "Warehouse stock balance and item record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "warehouse": { "type": "string", "maxLength": 160 },
+        "stockQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "imageStoragePath": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "sku", "name", "stockQty", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "WarehouseRecord": {
+      "title": "WarehouseRecord",
+      "description": "Warehouse or depot location.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 160 },
+        "location": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["Active", "Closed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "name", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "StockMovementRecord": {
+      "title": "StockMovementRecord",
+      "description": "Inventory GRN/GIN/stock movement transaction.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "movementType": { "type": "string", "enum": ["IN", "OUT", "ADJUSTMENT", "GRN", "GIN"] },
+        "itemName": { "type": "string", "maxLength": 200 },
+        "quantity": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending", "Completed", "Cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "movementType", "itemName", "quantity", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "OrderTransactionRecord": {
+      "title": "OrderTransactionRecord",
+      "description": "Purchase, purchase order, sale, sales order, invoice, payment, expense, or finance record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "counterparty": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "maxLength": 240 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 12 },
+        "documentStoragePath": { "type": "string", "maxLength": 400 },
+        "documentUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Draft", "Pending", "Approved", "Posted", "Paid", "Completed", "Cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "referenceNo", "amount", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "CompanySettingsRecord": {
+      "title": "CompanySettingsRecord",
+      "description": "Company profile, branding Cloud Storage references, and system settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "companyName": { "type": "string", "maxLength": 200 },
+        "brandName": { "type": "string", "maxLength": 200 },
+        "tinNumber": { "type": "string", "maxLength": 64 },
+        "defaultCurrency": { "type": "string", "maxLength": 12 },
+        "defaultLanguage": { "type": "string", "maxLength": 16 },
+        "logoStoragePath": { "type": "string", "maxLength": 400 },
+        "logoUrl": { "type": "string", "maxLength": 1000 },
+        "stampStoragePath": { "type": "string", "maxLength": 400 },
+        "stampUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "companyName", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "NotificationRecord": {
+      "title": "NotificationRecord",
+      "description": "Workflow alert and notification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "title", "isRead", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "MessageRecord": {
+      "title": "MessageRecord",
+      "description": "Internal corporate team message record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "channelId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 4000 },
+        "attachmentStoragePath": { "type": "string", "maxLength": 400 },
+        "attachmentUrl": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "channelId", "senderName", "content", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "ReportRecord": {
+      "title": "ReportRecord",
+      "description": "Saved operational report metadata and Cloud Storage PDF/Excel reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 240 },
+        "reportType": { "type": "string", "maxLength": 80 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "downloadUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Draft", "Generated", "Archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "department", "title", "reportType", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "DocumentFileRecord": {
+      "title": "DocumentFileRecord",
+      "description": "Cloud Storage file metadata and document index stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "department": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "downloadUrl": { "type": "string", "maxLength": 1200 },
+        "fileType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "relatedEntity": { "type": "string", "maxLength": 80 },
+        "relatedRecordId": { "type": "string", "maxLength": 128 },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Active", "Archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "fileName", "storagePath", "downloadUrl", "fileType", "fileSize", "uploadedBy", "status", "createdAt", "updatedAt", "createdBy", "updatedBy"]
+    },
+    "ActivityLogRecord": {
+      "title": "ActivityLogRecord",
+      "description": "Immutable corporate audit and synchronization activity trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "companyId": { "type": "string", "maxLength": 64 },
+        "actorName": { "type": "string", "maxLength": 160 },
+        "actorRole": { "type": "string", "maxLength": 80 },
+        "action": { "type": "string", "maxLength": 64 },
+        "module": { "type": "string", "maxLength": 80 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "companyId", "actorName", "action", "module", "summary", "createdAt", "updatedAt", "createdBy", "updatedBy"]
     }
   },
-  "firestore": {}
+  "firestore": {
+    "/test/{docId}": { "schema": { "$ref": "#/entities/HealthCheck" }, "description": "Firestore connectivity and diagnostic test documents." },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminRoleRecord" }, "description": "System administrator UID registry." },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Authorized corporate user accounts and RBAC roles." },
+    "/employees/{employeeId}": { "schema": { "$ref": "#/entities/EmployeeRecord" }, "description": "HR master employee profiles with Cloud Storage image/document links." },
+    "/departments/{departmentId}": { "schema": { "$ref": "#/entities/DepartmentRecord" }, "description": "Company departments and branch units." },
+    "/attendance/{attendanceId}": { "schema": { "$ref": "#/entities/AttendanceRecord" }, "description": "Workforce attendance and overtime records." },
+    "/payroll/{payrollId}": { "schema": { "$ref": "#/entities/PayrollRecord" }, "description": "Monthly payroll runs and tax records." },
+    "/salary/{salaryId}": { "schema": { "$ref": "#/entities/SalaryRecord" }, "description": "Employee salary structures." },
+    "/bonuses/{bonusId}": { "schema": { "$ref": "#/entities/BonusRecord" }, "description": "Staff bonus and incentive awards." },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/PartnerRecord" }, "description": "CRM customer accounts and documents." },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/PartnerRecord" }, "description": "Approved vendor and supplier records." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/ProductRecord" }, "description": "Manufactured products and SKU catalog." },
+    "/product_categories/{categoryId}": { "schema": { "$ref": "#/entities/ProductCategoryRecord" }, "description": "Product and inventory categories." },
+    "/inventory/{inventoryId}": { "schema": { "$ref": "#/entities/InventoryRecord" }, "description": "Warehouse inventory balances." },
+    "/warehouses/{warehouseId}": { "schema": { "$ref": "#/entities/WarehouseRecord" }, "description": "Company warehouses and storage depots." },
+    "/stock_movements/{movementId}": { "schema": { "$ref": "#/entities/StockMovementRecord" }, "description": "GRN, GIN, and warehouse stock movements." },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Procurement purchase records." },
+    "/purchase_orders/{orderId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Purchase orders and approvals." },
+    "/sales/{saleId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Completed sales records." },
+    "/sales_orders/{orderId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Customer sales orders." },
+    "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Commercial and tax invoices." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Disbursement and receipt payments." },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "Operational expense vouchers." },
+    "/finance/{financeId}": { "schema": { "$ref": "#/entities/OrderTransactionRecord" }, "description": "General ledger accounts, journals, and budgets." },
+    "/company_settings/{companyId}": { "schema": { "$ref": "#/entities/CompanySettingsRecord" }, "description": "Company identity, branding URLs, and preferences." },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/NotificationRecord" }, "description": "System and approval notifications." },
+    "/messages/{messageId}": { "schema": { "$ref": "#/entities/MessageRecord" }, "description": "Internal team communication messages." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/ReportRecord" }, "description": "Saved operational reports and exported PDF/Excel references." },
+    "/documents/{documentId}": { "schema": { "$ref": "#/entities/DocumentFileRecord" }, "description": "Cloud Storage file metadata registry." },
+    "/activity_logs/{logId}": { "schema": { "$ref": "#/entities/ActivityLogRecord" }, "description": "Audit and security activity logs." }
+  }
 }

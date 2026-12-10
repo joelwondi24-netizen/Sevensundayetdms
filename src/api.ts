@@ -1,4 +1,5 @@
 import { cacheGetResponse, enqueueMutation, getCachedResponse } from './offline/syncEngine';
+import { enqueueAndSyncCloudOp, mapApiMutationToCloudOp } from './lib/firebaseSync';
 
 const TENANT_STORAGE_KEY = 'seven_sunday_active_tenant_id';
 const DEVICE_UID_STORAGE_KEY = 'seven_sunday_company_device_uid';
@@ -200,18 +201,50 @@ async function request<T>(
     if (res.status === 204) {
       if (!url.startsWith('/api/auth/') && !url.startsWith('/api/backup/')) {
         window.dispatchEvent(new CustomEvent('sevensunday:data-mutated'));
+        const cloudOp = mapApiMutationToCloudOp(
+          method,
+          url,
+          body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined,
+          undefined,
+          activeTenantId
+        );
+        if (cloudOp) {
+          void enqueueAndSyncCloudOp(cloudOp);
+        }
       }
       return {} as T;
     }
     const text = await res.text();
+    const parsedData = text ? (JSON.parse(text) as T) : ({} as T);
     if (!url.startsWith('/api/auth/') && !url.startsWith('/api/backup/')) {
       window.dispatchEvent(new CustomEvent('sevensunday:data-mutated'));
+      const cloudOp = mapApiMutationToCloudOp(
+        method,
+        url,
+        body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined,
+        parsedData,
+        activeTenantId
+      );
+      if (cloudOp) {
+        void enqueueAndSyncCloudOp(cloudOp);
+      }
     }
-    if (!text) return {} as T;
-    return JSON.parse(text) as T;
+    return parsedData;
   } catch (err) {
     if (!navigator.onLine) {
       await enqueueMutation(method, url, body);
+      if (!url.startsWith('/api/auth/') && !url.startsWith('/api/backup/')) {
+        const cloudOp = mapApiMutationToCloudOp(
+          method,
+          url,
+          body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined,
+          undefined,
+          activeTenantId
+        );
+        if (cloudOp) {
+          void enqueueAndSyncCloudOp(cloudOp);
+        }
+      }
       throw new Error('Offline: change queued to IndexedDB and will sync automatically when connected.');
     }
     throw err;

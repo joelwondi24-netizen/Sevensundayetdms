@@ -22,7 +22,8 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { api, downloadFile, getApiActorHeaders } from '../api';
+import { api, downloadFile, getApiActorHeaders, getApiTenantId } from '../api';
+import { FirebaseHealthDashboard } from './FirebaseHealthDashboard';
 import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
 import {
@@ -1388,6 +1389,14 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
       {/* Local Computer Permanent Save (C: / D: Folder & Complete File Pack) - Global Admins */}
       {isGlobalAdmin && (
         <LocalDiskSyncCard onRestored={() => loadAll()} />
+      )}
+
+      {/* Firebase Cloud Firestore & Storage Health Diagnostics - Global Admins */}
+      {isGlobalAdmin && (
+        <FirebaseHealthDashboard
+          activeTenantId={getApiTenantId()}
+          currentUserRole={currentUser?.role}
+        />
       )}
 
       {/* Automated SQLite Snapshots (.db) - Global Admins */}

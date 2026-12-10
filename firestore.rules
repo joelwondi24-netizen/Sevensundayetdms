@@ -1,9 +1,767 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default-deny: primary operational records are stored on the server database.
+    // 1. Default-Deny Global Catch-All
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives & Role Helpers
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'luckydraw.com24@gmail.com';
+    }
+
+    function isAdminRecordPresent() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function hasUserRole(allowedRoles) {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'Active'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in allowedRoles;
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner()
+        || isAdminRecordPresent()
+        || hasUserRole(['Super Admin', 'Administrator']);
+    }
+
+    function isHrManager() {
+      return isAdmin() || hasUserRole(['HR Manager']);
+    }
+
+    function isAccountant() {
+      return isAdmin() || hasUserRole(['Accountant']);
+    }
+
+    function isStoreManager() {
+      return isAdmin() || hasUserRole(['Store Manager', 'Production Manager']);
+    }
+
+    function isSalesManager() {
+      return isAdmin() || hasUserRole(['Sales Manager']);
+    }
+
+    function isStaffContributor() {
+      return isAdmin() || hasUserRole([
+        'HR Manager',
+        'Accountant',
+        'Store Manager',
+        'Production Manager',
+        'Sales Manager',
+        'Employee'
+      ]);
+    }
+
+    function isActiveMember() {
+      return isBootstrappedOwner()
+        || isAdminRecordPresent()
+        || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'Active'
+        );
+    }
+
+    function hasValidCreateAudit(data) {
+      return data.createdAt == request.time
+        && data.updatedAt == request.time
+        && isValidStr(data.createdBy, 1, 128)
+        && data.createdBy == request.auth.uid
+        && isValidStr(data.updatedBy, 1, 128)
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function hasValidUpdateAudit() {
+      return incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && incoming().updatedAt == request.time
+        && isValidStr(incoming().updatedBy, 1, 128)
+        && incoming().updatedBy == request.auth.uid;
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidHealthCheck(data) {
+      return data.keys().hasAll(['status', 'checkedBy', 'updatedAt'])
+        && data.keys().hasOnly(['status', 'checkedBy', 'updatedAt'])
+        && isValidStr(data.status, 1, 32)
+        && isValidStr(data.checkedBy, 1, 128)
+        && data.checkedBy == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.uid)
+        && isValidStr(data.email, 3, 200)
+        && data.role in ['Super Admin', 'Administrator'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'companyId', 'department', 'fullName', 'email',
+          'role', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'uid', 'companyId', 'department', 'fullName', 'email',
+          'jobTitle', 'role', 'status', 'photoStoragePath', 'photoUrl',
+          'preferredLanguage', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.uid)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.fullName, 1, 160)
+        && isValidStr(data.email, 3, 200)
+        && (!data.keys().hasAny(['jobTitle']) || isValidStr(data.jobTitle, 0, 120))
+        && data.role in [
+          'Super Admin', 'Administrator', 'HR Manager', 'Accountant',
+          'Store Manager', 'Production Manager', 'Sales Manager', 'Employee', 'Viewer'
+        ]
+        && data.status in ['Active', 'Suspended']
+        && (!data.keys().hasAny(['photoStoragePath']) || isValidStr(data.photoStoragePath, 0, 400))
+        && (!data.keys().hasAny(['photoUrl']) || isValidStr(data.photoUrl, 0, 1000))
+        && (!data.keys().hasAny(['preferredLanguage']) || isValidStr(data.preferredLanguage, 1, 16));
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+          'id', 'employeeCode', 'companyId', 'department', 'fullName',
+          'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'employeeCode', 'companyId', 'department', 'fullName', 'email',
+          'phone', 'jobTitle', 'employmentType', 'basicSalary', 'status',
+          'photoStoragePath', 'photoUrl', 'documentStoragePath', 'documentUrl',
+          'createdAt', 'updatedAt', 'createdBy', 'updatedBy'
+        ])
+        && isValidId(data.id)
+        && isValidStr(data.employeeCode, 1, 64)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.fullName, 1, 160)
+        && (!data.keys().hasAny(['email']) || isValidStr(data.email, 0, 200))
+        && (!data.keys().hasAny(['phone']) || isValidStr(data.phone, 0, 64))
+        && (!data.keys().hasAny(['jobTitle']) || isValidStr(data.jobTitle, 0, 120))
+        && (!data.keys().hasAny(['employmentType']) || isValidStr(data.employmentType, 0, 64))
+        && (!data.keys().hasAny(['basicSalary']) || (data.basicSalary is number && data.basicSalary >= 0))
+        && data.status in ['Active', 'On Leave', 'Suspended', 'Terminated']
+        && (!data.keys().hasAny(['photoStoragePath']) || isValidStr(data.photoStoragePath, 0, 400))
+        && (!data.keys().hasAny(['photoUrl']) || isValidStr(data.photoUrl, 0, 1000))
+        && (!data.keys().hasAny(['documentStoragePath']) || isValidStr(data.documentStoragePath, 0, 400))
+        && (!data.keys().hasAny(['documentUrl']) || isValidStr(data.documentUrl, 0, 1000));
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['id', 'companyId', 'name', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'name', 'code', 'managerName', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.name, 1, 160)
+        && (!data.keys().hasAny(['code']) || isValidStr(data.code, 0, 64))
+        && (!data.keys().hasAny(['managerName']) || isValidStr(data.managerName, 0, 160))
+        && data.status in ['Active', 'Inactive'];
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'workDate', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'workDate', 'clockIn', 'clockOut', 'overtimeHours', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.employeeId, 1, 128)
+        && isValidStr(data.employeeName, 1, 160)
+        && isValidStr(data.workDate, 4, 32)
+        && (!data.keys().hasAny(['clockIn']) || isValidStr(data.clockIn, 0, 32))
+        && (!data.keys().hasAny(['clockOut']) || isValidStr(data.clockOut, 0, 32))
+        && (!data.keys().hasAny(['overtimeHours']) || (data.overtimeHours is number && data.overtimeHours >= 0))
+        && data.status in ['Present', 'Absent', 'Late', 'Leave', 'Approved'];
+    }
+
+    function isValidPayroll(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'period', 'grossPay', 'netPay', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'period', 'grossPay', 'netPay', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.employeeId, 1, 128)
+        && isValidStr(data.employeeName, 1, 160)
+        && isValidStr(data.period, 1, 64)
+        && data.grossPay is number && data.grossPay >= 0
+        && data.netPay is number && data.netPay >= 0
+        && data.status in ['Draft', 'Approved', 'Paid'];
+    }
+
+    function isValidSalary(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'basicSalary', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'basicSalary', 'allowances', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.employeeId, 1, 128)
+        && isValidStr(data.employeeName, 1, 160)
+        && data.basicSalary is number && data.basicSalary >= 0
+        && (!data.keys().hasAny(['allowances']) || (data.allowances is number && data.allowances >= 0))
+        && data.status in ['Pending', 'Approved', 'Active'];
+    }
+
+    function isValidBonus(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'employeeId', 'amount', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'employeeId', 'employeeName', 'amount', 'reason', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.employeeId, 1, 128)
+        && (!data.keys().hasAny(['employeeName']) || isValidStr(data.employeeName, 0, 160))
+        && data.amount is number && data.amount >= 0
+        && (!data.keys().hasAny(['reason']) || isValidStr(data.reason, 0, 400))
+        && data.status in ['Pending', 'Approved', 'Paid'];
+    }
+
+    function isValidPartner(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'name', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'name', 'contactEmail', 'phone', 'tinNumber', 'documentStoragePath', 'documentUrl', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.name, 1, 200)
+        && (!data.keys().hasAny(['contactEmail']) || isValidStr(data.contactEmail, 0, 200))
+        && (!data.keys().hasAny(['phone']) || isValidStr(data.phone, 0, 64))
+        && (!data.keys().hasAny(['tinNumber']) || isValidStr(data.tinNumber, 0, 64))
+        && (!data.keys().hasAny(['documentStoragePath']) || isValidStr(data.documentStoragePath, 0, 400))
+        && (!data.keys().hasAny(['documentUrl']) || isValidStr(data.documentUrl, 0, 1000))
+        && data.status in ['Active', 'Inactive'];
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'sku', 'name', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'sku', 'name', 'category', 'unit', 'unitCost', 'stockQty', 'imageStoragePath', 'imageUrl', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.sku, 1, 64)
+        && isValidStr(data.name, 1, 200)
+        && (!data.keys().hasAny(['category']) || isValidStr(data.category, 0, 120))
+        && (!data.keys().hasAny(['unit']) || isValidStr(data.unit, 0, 40))
+        && (!data.keys().hasAny(['unitCost']) || (data.unitCost is number && data.unitCost >= 0))
+        && (!data.keys().hasAny(['stockQty']) || (data.stockQty is number && data.stockQty >= 0))
+        && (!data.keys().hasAny(['imageStoragePath']) || isValidStr(data.imageStoragePath, 0, 400))
+        && (!data.keys().hasAny(['imageUrl']) || isValidStr(data.imageUrl, 0, 1000))
+        && data.status in ['Active', 'Discontinued'];
+    }
+
+    function isValidProductCategory(data) {
+      return data.keys().hasAll(['id', 'companyId', 'name', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'name', 'description', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.name, 1, 160)
+        && (!data.keys().hasAny(['description']) || isValidStr(data.description, 0, 400));
+    }
+
+    function isValidInventory(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'sku', 'name', 'stockQty', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'sku', 'name', 'warehouse', 'stockQty', 'reorderLevel', 'unitCost', 'imageStoragePath', 'imageUrl', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.sku, 1, 64)
+        && isValidStr(data.name, 1, 200)
+        && (!data.keys().hasAny(['warehouse']) || isValidStr(data.warehouse, 0, 160))
+        && data.stockQty is number && data.stockQty >= 0
+        && (!data.keys().hasAny(['reorderLevel']) || (data.reorderLevel is number && data.reorderLevel >= 0))
+        && (!data.keys().hasAny(['unitCost']) || (data.unitCost is number && data.unitCost >= 0))
+        && (!data.keys().hasAny(['imageStoragePath']) || isValidStr(data.imageStoragePath, 0, 400))
+        && (!data.keys().hasAny(['imageUrl']) || isValidStr(data.imageUrl, 0, 1000));
+    }
+
+    function isValidWarehouse(data) {
+      return data.keys().hasAll(['id', 'companyId', 'name', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'name', 'location', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.name, 1, 160)
+        && (!data.keys().hasAny(['location']) || isValidStr(data.location, 0, 240))
+        && data.status in ['Active', 'Closed'];
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'movementType', 'itemName', 'quantity', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'referenceNo', 'movementType', 'itemName', 'quantity', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && (!data.keys().hasAny(['referenceNo']) || isValidStr(data.referenceNo, 0, 80))
+        && data.movementType in ['IN', 'OUT', 'ADJUSTMENT', 'GRN', 'GIN']
+        && isValidStr(data.itemName, 1, 200)
+        && data.quantity is number && data.quantity >= 0
+        && data.status in ['Pending', 'Completed', 'Cancelled'];
+    }
+
+    function isValidOrderTransaction(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'referenceNo', 'amount', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'referenceNo', 'counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.referenceNo, 1, 80)
+        && (!data.keys().hasAny(['counterparty']) || isValidStr(data.counterparty, 0, 200))
+        && (!data.keys().hasAny(['title']) || isValidStr(data.title, 0, 240))
+        && data.amount is number && data.amount >= 0
+        && (!data.keys().hasAny(['currency']) || isValidStr(data.currency, 1, 12))
+        && (!data.keys().hasAny(['documentStoragePath']) || isValidStr(data.documentStoragePath, 0, 400))
+        && (!data.keys().hasAny(['documentUrl']) || isValidStr(data.documentUrl, 0, 1000))
+        && data.status in ['Draft', 'Pending', 'Approved', 'Posted', 'Paid', 'Completed', 'Cancelled'];
+    }
+
+    function isValidCompanySettings(data) {
+      return data.keys().hasAll(['id', 'companyId', 'companyName', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'companyName', 'brandName', 'tinNumber', 'defaultCurrency', 'defaultLanguage', 'logoStoragePath', 'logoUrl', 'stampStoragePath', 'stampUrl', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.companyName, 1, 200)
+        && (!data.keys().hasAny(['brandName']) || isValidStr(data.brandName, 0, 200))
+        && (!data.keys().hasAny(['tinNumber']) || isValidStr(data.tinNumber, 0, 64))
+        && (!data.keys().hasAny(['defaultCurrency']) || isValidStr(data.defaultCurrency, 1, 12))
+        && (!data.keys().hasAny(['defaultLanguage']) || isValidStr(data.defaultLanguage, 1, 16))
+        && (!data.keys().hasAny(['logoStoragePath']) || isValidStr(data.logoStoragePath, 0, 400))
+        && (!data.keys().hasAny(['logoUrl']) || isValidStr(data.logoUrl, 0, 1000))
+        && (!data.keys().hasAny(['stampStoragePath']) || isValidStr(data.stampStoragePath, 0, 400))
+        && (!data.keys().hasAny(['stampUrl']) || isValidStr(data.stampUrl, 0, 1000));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'companyId', 'title', 'isRead', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'title', 'body', 'recipientUid', 'isRead', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && (!data.keys().hasAny(['department']) || isValidStr(data.department, 0, 120))
+        && isValidStr(data.title, 1, 200)
+        && (!data.keys().hasAny(['body']) || isValidStr(data.body, 0, 1000))
+        && (!data.keys().hasAny(['recipientUid']) || isValidStr(data.recipientUid, 0, 128))
+        && data.isRead is bool;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['id', 'companyId', 'channelId', 'senderName', 'content', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'channelId', 'senderName', 'content', 'attachmentStoragePath', 'attachmentUrl', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.channelId, 1, 128)
+        && isValidStr(data.senderName, 1, 160)
+        && isValidStr(data.content, 1, 4000)
+        && (!data.keys().hasAny(['attachmentStoragePath']) || isValidStr(data.attachmentStoragePath, 0, 400))
+        && (!data.keys().hasAny(['attachmentUrl']) || isValidStr(data.attachmentUrl, 0, 1000));
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll(['id', 'companyId', 'department', 'title', 'reportType', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'title', 'reportType', 'storagePath', 'downloadUrl', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.department, 1, 120)
+        && isValidStr(data.title, 1, 240)
+        && isValidStr(data.reportType, 1, 80)
+        && (!data.keys().hasAny(['storagePath']) || isValidStr(data.storagePath, 0, 400))
+        && (!data.keys().hasAny(['downloadUrl']) || isValidStr(data.downloadUrl, 0, 1000))
+        && data.status in ['Draft', 'Generated', 'Archived'];
+    }
+
+    function isValidDocumentFile(data) {
+      return data.keys().hasAll(['id', 'companyId', 'fileName', 'storagePath', 'downloadUrl', 'fileType', 'fileSize', 'uploadedBy', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'department', 'fileName', 'storagePath', 'downloadUrl', 'fileType', 'fileSize', 'relatedEntity', 'relatedRecordId', 'uploadedBy', 'status', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && (!data.keys().hasAny(['department']) || isValidStr(data.department, 0, 120))
+        && isValidStr(data.fileName, 1, 260)
+        && isValidStr(data.storagePath, 1, 500)
+        && isValidStr(data.downloadUrl, 1, 1200)
+        && isValidStr(data.fileType, 1, 120)
+        && data.fileSize is number && data.fileSize > 0
+        && (!data.keys().hasAny(['relatedEntity']) || isValidStr(data.relatedEntity, 0, 80))
+        && (!data.keys().hasAny(['relatedRecordId']) || isValidStr(data.relatedRecordId, 0, 128))
+        && isValidStr(data.uploadedBy, 1, 128)
+        && data.uploadedBy == request.auth.uid
+        && data.status in ['Active', 'Archived'];
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'companyId', 'actorName', 'action', 'module', 'summary', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'actorName', 'actorRole', 'action', 'module', 'summary', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'])
+        && isValidId(data.id)
+        && isValidStr(data.companyId, 1, 64)
+        && isValidStr(data.actorName, 1, 160)
+        && (!data.keys().hasAny(['actorRole']) || isValidStr(data.actorRole, 0, 80))
+        && isValidStr(data.action, 1, 64)
+        && isValidStr(data.module, 1, 80)
+        && isValidStr(data.summary, 1, 1000);
+    }
+
+    // 4. Collection Match Blocks
+    match /test/{docId} {
+      allow get: if isVerified() && isValidId(docId);
+      allow list: if isVerified() && existing().checkedBy == request.auth.uid;
+      allow create: if isVerified() && isValidId(docId) && isValidHealthCheck(incoming());
+      allow update: if isVerified() && isValidId(docId) && isValidHealthCheck(incoming())
+        && (existing().checkedBy == request.auth.uid || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(docId) && (existing().checkedBy == request.auth.uid || isAdmin());
+    }
+
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isVerified() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(uid) && isValidAdminRole(incoming()) && hasValidCreateAudit(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(uid) && isValidAdminRole(incoming()) && hasValidUpdateAudit() && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role', 'updatedAt', 'updatedBy']);
+      allow delete: if isVerified() && isValidId(uid) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isHrManager());
+      allow list: if isVerified() && (existing().uid == request.auth.uid || isHrManager());
+      allow create: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) && hasValidCreateAudit(incoming()) && (
+        isAdmin()
+        || (request.auth.uid == userId && incoming().uid == request.auth.uid && incoming().role == 'Viewer' && incoming().status == 'Active')
+      );
+      allow update: if isVerified() && isValidId(userId) && isValidUserProfile(incoming()) && hasValidUpdateAudit() && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['department', 'fullName', 'email', 'jobTitle', 'role', 'status', 'photoStoragePath', 'photoUrl', 'preferredLanguage', 'updatedAt', 'updatedBy']))
+        || (
+          request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().status == existing().status
+          && incoming().diff(existing()).affectedKeys().hasOnly(['department', 'fullName', 'jobTitle', 'photoStoragePath', 'photoUrl', 'preferredLanguage', 'updatedAt', 'updatedBy'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+    }
+
+    match /employees/{employeeId} {
+      allow get: if isVerified() && isValidId(employeeId) && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow create: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) && hasValidCreateAudit(incoming()) && isHrManager();
+      allow update: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isHrManager() && incoming().diff(existing()).affectedKeys().hasOnly(['employeeCode', 'department', 'fullName', 'email', 'phone', 'jobTitle', 'employmentType', 'basicSalary', 'status', 'photoStoragePath', 'photoUrl', 'documentStoragePath', 'documentUrl', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(employeeId) && isAdmin();
+    }
+
+    match /departments/{departmentId} {
+      allow get: if isVerified() && isValidId(departmentId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(departmentId) && isValidDepartment(incoming()) && hasValidCreateAudit(incoming()) && isHrManager();
+      allow update: if isVerified() && isValidId(departmentId) && isValidDepartment(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isHrManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'managerName', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(departmentId) && isAdmin();
+    }
+
+    match /attendance/{attendanceId} {
+      allow get: if isVerified() && isValidId(attendanceId) && (existing().createdBy == request.auth.uid || isHrManager());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isHrManager());
+      allow create: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (
+          existing().status != 'Approved'
+          && (
+            (isHrManager() && incoming().diff(existing()).affectedKeys().hasOnly(['clockIn', 'clockOut', 'overtimeHours', 'status', 'updatedAt', 'updatedBy']))
+            || (existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['clockOut', 'updatedAt', 'updatedBy']))
+          )
+        )
+      );
+      allow delete: if isVerified() && isValidId(attendanceId) && isAdmin();
+    }
+
+    match /payroll/{payrollId} {
+      allow get: if isVerified() && isValidId(payrollId) && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow create: if isVerified() && isValidId(payrollId) && isValidPayroll(incoming()) && hasValidCreateAudit(incoming()) && (isHrManager() || isAccountant());
+      allow update: if isVerified() && isValidId(payrollId) && isValidPayroll(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (
+          existing().status != 'Paid'
+          && (isHrManager() || isAccountant())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['grossPay', 'netPay', 'status', 'updatedAt', 'updatedBy'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(payrollId) && isAdmin();
+    }
+
+    match /salary/{salaryId} {
+      allow get: if isVerified() && isValidId(salaryId) && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow create: if isVerified() && isValidId(salaryId) && isValidSalary(incoming()) && hasValidCreateAudit(incoming()) && (isHrManager() || isAccountant());
+      allow update: if isVerified() && isValidId(salaryId) && isValidSalary(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || ((isHrManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['basicSalary', 'allowances', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(salaryId) && isAdmin();
+    }
+
+    match /bonuses/{bonusId} {
+      allow get: if isVerified() && isValidId(bonusId) && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isHrManager() || isAccountant());
+      allow create: if isVerified() && isValidId(bonusId) && isValidBonus(incoming()) && hasValidCreateAudit(incoming()) && (isHrManager() || isAccountant());
+      allow update: if isVerified() && isValidId(bonusId) && isValidBonus(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().status != 'Paid' && (isHrManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'reason', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(bonusId) && isAdmin();
+    }
+
+    match /customers/{customerId} {
+      allow get: if isVerified() && isValidId(customerId) && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow create: if isVerified() && isValidId(customerId) && isValidPartner(incoming()) && hasValidCreateAudit(incoming()) && isSalesManager();
+      allow update: if isVerified() && isValidId(customerId) && isValidPartner(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isSalesManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactEmail', 'phone', 'tinNumber', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(customerId) && isAdmin();
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isVerified() && isValidId(supplierId) && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow create: if isVerified() && isValidId(supplierId) && isValidPartner(incoming()) && hasValidCreateAudit(incoming()) && isStoreManager();
+      allow update: if isVerified() && isValidId(supplierId) && isValidPartner(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isStoreManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactEmail', 'phone', 'tinNumber', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(supplierId) && isAdmin();
+    }
+
+    match /products/{productId} {
+      allow get: if isVerified() && isValidId(productId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(productId) && isValidProduct(incoming()) && hasValidCreateAudit(incoming()) && (isStoreManager() || isSalesManager());
+      allow update: if isVerified() && isValidId(productId) && isValidProduct(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || ((isStoreManager() || isSalesManager()) && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'unit', 'unitCost', 'stockQty', 'imageStoragePath', 'imageUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(productId) && isAdmin();
+    }
+
+    match /product_categories/{categoryId} {
+      allow get: if isVerified() && isValidId(categoryId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(categoryId) && isValidProductCategory(incoming()) && hasValidCreateAudit(incoming()) && isStoreManager();
+      allow update: if isVerified() && isValidId(categoryId) && isValidProductCategory(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isStoreManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(categoryId) && isAdmin();
+    }
+
+    match /inventory/{inventoryId} {
+      allow get: if isVerified() && isValidId(inventoryId) && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant() || isSalesManager());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant() || isSalesManager());
+      allow create: if isVerified() && isValidId(inventoryId) && isValidInventory(incoming()) && hasValidCreateAudit(incoming()) && isStoreManager();
+      allow update: if isVerified() && isValidId(inventoryId) && isValidInventory(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isStoreManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'warehouse', 'stockQty', 'reorderLevel', 'unitCost', 'imageStoragePath', 'imageUrl', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(inventoryId) && isAdmin();
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isVerified() && isValidId(warehouseId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(warehouseId) && isValidWarehouse(incoming()) && hasValidCreateAudit(incoming()) && isStoreManager();
+      allow update: if isVerified() && isValidId(warehouseId) && isValidWarehouse(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (isStoreManager() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'location', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(warehouseId) && isAdmin();
+    }
+
+    match /stock_movements/{movementId} {
+      allow get: if isVerified() && isValidId(movementId) && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow create: if isVerified() && isValidId(movementId) && isValidStockMovement(incoming()) && hasValidCreateAudit(incoming()) && isStoreManager();
+      allow update: if isVerified() && isValidId(movementId) && isValidStockMovement(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().status != 'Completed' && isStoreManager() && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(movementId) && isAdmin();
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isVerified() && isValidId(purchaseId) && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow create: if isVerified() && isValidId(purchaseId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && (isStoreManager() || isAccountant());
+      allow update: if isVerified() && isValidId(purchaseId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Approved', 'Paid', 'Completed', 'Posted']) && (isStoreManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(purchaseId) && isAdmin();
+    }
+
+    match /purchase_orders/{orderId} {
+      allow get: if isVerified() && isValidId(orderId) && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isStoreManager() || isAccountant());
+      allow create: if isVerified() && isValidId(orderId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && (isStoreManager() || isAccountant());
+      allow update: if isVerified() && isValidId(orderId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Approved', 'Paid', 'Completed', 'Posted']) && (isStoreManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(orderId) && isAdmin();
+    }
+
+    match /sales/{saleId} {
+      allow get: if isVerified() && isValidId(saleId) && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow create: if isVerified() && isValidId(saleId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && (isSalesManager() || isAccountant());
+      allow update: if isVerified() && isValidId(saleId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Approved', 'Paid', 'Completed', 'Posted']) && (isSalesManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(saleId) && isAdmin();
+    }
+
+    match /sales_orders/{orderId} {
+      allow get: if isVerified() && isValidId(orderId) && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow create: if isVerified() && isValidId(orderId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && (isSalesManager() || isAccountant());
+      allow update: if isVerified() && isValidId(orderId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Approved', 'Paid', 'Completed', 'Posted']) && (isSalesManager() || isAccountant()) && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(orderId) && isAdmin();
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isVerified() && isValidId(invoiceId) && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isSalesManager() || isAccountant());
+      allow create: if isVerified() && isValidId(invoiceId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && (isSalesManager() || isAccountant());
+      allow update: if isVerified() && isValidId(invoiceId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Paid', 'Posted']) && isAccountant() && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(invoiceId) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isVerified() && isValidId(paymentId) && (existing().createdBy == request.auth.uid || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isAccountant());
+      allow create: if isVerified() && isValidId(paymentId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && isAccountant();
+      allow update: if isVerified() && isValidId(paymentId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Paid', 'Posted', 'Completed']) && isAccountant() && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(paymentId) && isAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isVerified() && isValidId(expenseId) && (existing().createdBy == request.auth.uid || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isAccountant());
+      allow create: if isVerified() && isValidId(expenseId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(expenseId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Approved', 'Paid', 'Posted']) && isAccountant() && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(expenseId) && isAdmin();
+    }
+
+    match /finance/{financeId} {
+      allow get: if isVerified() && isValidId(financeId) && (existing().createdBy == request.auth.uid || isAccountant());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isAccountant());
+      allow create: if isVerified() && isValidId(financeId) && isValidOrderTransaction(incoming()) && hasValidCreateAudit(incoming()) && isAccountant();
+      allow update: if isVerified() && isValidId(financeId) && isValidOrderTransaction(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (!(existing().status in ['Posted', 'Completed']) && isAccountant() && incoming().diff(existing()).affectedKeys().hasOnly(['counterparty', 'title', 'amount', 'currency', 'documentStoragePath', 'documentUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(financeId) && isAdmin();
+    }
+
+    match /company_settings/{companyId} {
+      allow get: if isVerified() && isValidId(companyId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(companyId) && isValidCompanySettings(incoming()) && hasValidCreateAudit(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(companyId) && isValidCompanySettings(incoming()) && hasValidUpdateAudit() && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'brandName', 'tinNumber', 'defaultCurrency', 'defaultLanguage', 'logoStoragePath', 'logoUrl', 'stampStoragePath', 'stampUrl', 'updatedAt', 'updatedBy']);
+      allow delete: if isVerified() && isValidId(companyId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isVerified() && isValidId(notificationId) && (existing().recipientUid == request.auth.uid || existing().createdBy == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().recipientUid == request.auth.uid || existing().createdBy == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(notificationId) && isValidNotification(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(notificationId) && isValidNotification(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().recipientUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(notificationId) && isAdmin();
+    }
+
+    match /messages/{messageId} {
+      allow get: if isVerified() && isValidId(messageId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(messageId) && isValidMessage(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(messageId) && isValidMessage(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'attachmentStoragePath', 'attachmentUrl', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(messageId) && (existing().createdBy == request.auth.uid || isAdmin());
+    }
+
+    match /reports/{reportId} {
+      allow get: if isVerified() && isValidId(reportId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(reportId) && isValidReport(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(reportId) && isValidReport(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().status != 'Archived' && existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'storagePath', 'downloadUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(reportId) && isAdmin();
+    }
+
+    match /documents/{documentId} {
+      allow get: if isVerified() && isValidId(documentId) && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isActiveMember());
+      allow create: if isVerified() && isValidId(documentId) && isValidDocumentFile(incoming()) && hasValidCreateAudit(incoming()) && isStaffContributor();
+      allow update: if isVerified() && isValidId(documentId) && isValidDocumentFile(incoming()) && hasValidUpdateAudit() && (
+        isAdmin()
+        || (existing().status != 'Archived' && existing().createdBy == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'storagePath', 'downloadUrl', 'status', 'updatedAt', 'updatedBy']))
+      );
+      allow delete: if isVerified() && isValidId(documentId) && (existing().createdBy == request.auth.uid || isAdmin());
+    }
+
+    match /activity_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && (existing().createdBy == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (existing().createdBy == request.auth.uid || isAdmin());
+      allow create: if isVerified() && isValidId(logId) && isValidActivityLog(incoming()) && hasValidCreateAudit(incoming()) && isActiveMember();
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(logId) && isAdmin();
     }
   }
 }

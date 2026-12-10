@@ -1,0 +1,119 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerified() && request.auth.token.email == 'luckydraw.com24@gmail.com';
+    }
+
+    function isAllowedImage() {
+      return request.resource.contentType.matches('image/(jpeg|jpg|png|webp|svg\\+xml)')
+        && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    function isAllowedDocument() {
+      return (
+        request.resource.contentType.matches('image/(jpeg|jpg|png|webp|svg\\+xml)')
+        || request.resource.contentType == 'application/pdf'
+        || request.resource.contentType == 'application/msword'
+        || request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        || request.resource.contentType == 'application/vnd.ms-excel'
+        || request.resource.contentType == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        || request.resource.contentType == 'text/csv'
+        || request.resource.contentType == 'text/plain'
+        || request.resource.contentType == 'application/zip'
+        || request.resource.contentType == 'application/x-zip-compressed'
+      ) && request.resource.size <= 25 * 1024 * 1024;
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    match /company/logo/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && (isAllowedImage() || isBootstrappedOwner());
+      allow delete: if isBootstrappedOwner();
+    }
+
+    match /company/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /employees/photos/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedImage();
+      allow delete: if isVerified();
+    }
+
+    match /employees/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /products/images/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedImage();
+      allow delete: if isVerified();
+    }
+
+    match /inventory/images/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedImage();
+      allow delete: if isVerified();
+    }
+
+    match /customers/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /suppliers/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /sales/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /purchases/documents/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /reports/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /attachments/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && isAllowedDocument();
+      allow delete: if isVerified();
+    }
+
+    match /diagnostics/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified() && request.resource.size <= 1024 * 1024;
+      allow delete: if isVerified();
+    }
+  }
+}

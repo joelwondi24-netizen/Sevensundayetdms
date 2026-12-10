@@ -3,6 +3,7 @@ import {
   Bell,
   Building2,
   CheckCircle2,
+  Cloud,
   Cpu,
   Database,
   Download,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
 import { AdminAppDownloadsTab } from './AdminAppDownloadsTab';
+import { FirebaseHealthDashboard } from './FirebaseHealthDashboard';
 import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
 import { useI18n } from '../i18n/I18nProvider';
@@ -248,7 +250,7 @@ export const DEFAULT_RBAC_MATRIX: Record<UserRole, ModuleKey[]> = {
   Viewer: ['dashboard', 'chat', 'sync', 'download'],
 };
 
-type AdminTab = 'branding' | 'branches' | 'users' | 'rbac' | 'tenants' | 'platform' | 'logins' | 'device-security' | 'languages' | 'app-downloads' | 'smtp';
+type AdminTab = 'branding' | 'branches' | 'users' | 'rbac' | 'tenants' | 'platform' | 'logins' | 'device-security' | 'languages' | 'app-downloads' | 'firebase-health' | 'smtp';
 
 interface AdminModuleProps {
   settings: CompanySettings | null;
@@ -1329,6 +1331,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     { key: 'rbac', label: 'RBAC Roles', icon: <Shield className="w-3.5 h-3.5" /> },
     { key: 'logins', label: 'Logins & Device Connections', icon: <Cpu className="w-3.5 h-3.5" /> },
     { key: 'app-downloads', label: 'App & Download Management', icon: <Smartphone className="w-3.5 h-3.5" /> },
+    { key: 'firebase-health', label: 'Firebase Cloud & Storage', icon: <Cloud className="w-3.5 h-3.5" /> },
     { key: 'smtp', label: 'Backup, Reset & SMTP', icon: <Database className="w-3.5 h-3.5" /> },
   ];
 
@@ -4017,6 +4020,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Firebase Cloud Database & Storage Health Dashboard */}
+      {tab === 'firebase-health' && (
+        <FirebaseHealthDashboard activeTenantId={activeTenantId} currentUserRole={currentUserRole} />
       )}
     </div>
   );

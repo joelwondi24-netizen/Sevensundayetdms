@@ -66,6 +66,8 @@ import { useOnlineStatus } from './hooks/usePWAInstall';
 import { useRealtimeWS, type WsEventPayload } from './hooks/useRealtimeWS';
 import { LanguageSwitcher, WorkspaceTranslationBar, useI18n } from './i18n/I18nProvider';
 import { getPendingQueue, setOfflineSyncKey, syncQueuedMutations } from './offline/syncEngine';
+import { signOutFirebase, subscribeFirebaseAuth, testConnection } from './lib/firebase';
+import { ensureSignedInFirebaseUserDocument, flushCloudSyncQueue } from './lib/firebaseSync';
 import type {
   AuthSessionResponse,
   CompanyDeviceSecurityStatus,
@@ -530,6 +532,19 @@ export default function App() {
     refreshCompanyAndSummary();
     refreshCompanyDeviceStatus();
     refreshQueueCount();
+    void testConnection();
+    const unsubFirebaseAuth = subscribeFirebaseAuth((fbUser) => {
+      if (fbUser && fbUser.emailVerified) {
+        void ensureSignedInFirebaseUserDocument({
+          companyId: String(activeTenantId || 1),
+          fullName: currentUser?.full_name,
+          department: currentUser?.department,
+          role: currentUser?.role || 'Employee',
+        }).then(() => {
+          void flushCloudSyncQueue();
+        });
+      }
+    });
     const handler = () => {
       refreshQueueCount();
     };
@@ -542,12 +557,13 @@ export default function App() {
     window.addEventListener('sevensunday:device-security-changed', onSecurityChange);
     return () => {
       cleanupPrint();
+      unsubFirebaseAuth();
       window.removeEventListener('sevensunday-sync-queue-updated', handler);
       window.removeEventListener('seven-sunday-sync-updated', handler);
       window.removeEventListener('sevensunday:device-unverified', onSecurityChange);
       window.removeEventListener('sevensunday:device-security-changed', onSecurityChange);
     };
-  }, [refreshCompanyAndSummary, refreshCompanyDeviceStatus, refreshQueueCount]);
+  }, [refreshCompanyAndSummary, refreshCompanyDeviceStatus, refreshQueueCount, currentUser?.role, activeTenantId]);
 
   useEffect(() => {
     try {
@@ -626,11 +642,14 @@ export default function App() {
 
   // Automatic background synchronization when network restores
   useEffect(() => {
-    if (isOnline && pendingQueueCount > 0) {
-      syncQueuedMutations(getApiActorHeaders()).then(() => {
-        refreshQueueCount();
-        refreshDashboard();
-      });
+    if (isOnline) {
+      void flushCloudSyncQueue();
+      if (pendingQueueCount > 0) {
+        syncQueuedMutations(getApiActorHeaders()).then(() => {
+          refreshQueueCount();
+          refreshDashboard();
+        });
+      }
     }
   }, [isOnline, pendingQueueCount, refreshQueueCount, refreshDashboard]);
 
@@ -684,6 +703,7 @@ export default function App() {
     } catch {
       // ignore network error on sign-out
     }
+    await signOutFirebase();
     setAuthToken(null);
     setOfflineSyncKey(null);
     setEncryptedSyncKey(null);
