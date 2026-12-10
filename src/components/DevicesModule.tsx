@@ -51,6 +51,7 @@ import {
 } from 'recharts';
 import { api, downloadFile, getApiTenantId } from '../api';
 import { useI18n } from '../i18n/I18nProvider';
+import { PasswordInput } from './PasswordInput';
 import type { WsEventPayload } from '../hooks/useRealtimeWS';
 import type {
   BiometricAuthLogRecord,
@@ -2000,12 +2001,13 @@ export const DevicesModule: React.FC<DevicesModuleProps> = ({
             <label className="block text-xs font-medium text-[#172033] dark:text-slate-300 mb-1">
               {t('dev.k40.commKey', 'CommKey Password')} {form.has_comm_password && !form.comm_password ? '(Saved · Encrypted)' : ''}
             </label>
-            <input
-              type="password"
+            <PasswordInput
               autoComplete="new-password"
               placeholder={form.has_comm_password ? '•••••••• (unchanged)' : '0 / Optional CommKey'}
               value={form.comm_password}
               onChange={(e) => setForm({ ...form, comm_password: e.target.value })}
+              compact
+              previewLabel="CommKey Preview"
               className="w-full px-3 py-2 text-sm font-mono bg-[#F8FAFC] dark:bg-slate-800 text-[#172033] dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
             />
           </div>

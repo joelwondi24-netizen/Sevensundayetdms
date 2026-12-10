@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
-  Eye,
-  EyeOff,
   Fingerprint,
   Globe,
   KeyRound,
@@ -13,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ApiError, api } from '../api';
 import { LanguageSwitcher, useI18n } from '../i18n/I18nProvider';
+import { PasswordInput } from './PasswordInput';
 import {
   getFirebaseAuthorizedOriginStatus,
   signInWithCorporateGooglePopup,
@@ -767,25 +766,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                     New Password (min. 8 chars, letters & numbers)
                   </label>
-                  <div className="relative">
-                    <input
-                      type={showResetPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      placeholder="Enter new strong password"
-                      value={resetNewPassword}
-                      onChange={(e) => setResetNewPassword(e.target.value)}
-                      className="w-full px-3 pr-10 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowResetPassword((v) => !v)}
-                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-                    >
-                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    required
+                    minLength={8}
+                    placeholder="Enter new strong password"
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    visible={showResetPassword}
+                    onVisibilityChange={setShowResetPassword}
+                    showStrength
+                    previewLabel="New Password Preview"
+                    className="w-full px-3 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                  />
                 </div>
                 <button
                   type="submit"
@@ -876,24 +868,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       Forgot Password?
                     </button>
                   </div>
-                  <div className="relative">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="w-full px-3.5 pr-10 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    required
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    visible={showPassword}
+                    onVisibilityChange={setShowPassword}
+                    showStrength={!bootstrap.hasUsers || saveIfNew}
+                    previewLabel="Password Preview"
+                    className="w-full px-3.5 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                  />
                 </div>
 
                 {bootstrap.hasUsers && (
@@ -1011,25 +996,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                     {t('auth.password', 'Password')} (min. 8 characters, letters & numbers) *
                   </label>
-                  <div className="relative">
-                    <input
-                      type={showRegPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      placeholder="Create a strong password (e.g. Ethiopia2025!)"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      className="w-full px-3.5 pr-10 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowRegPassword((v) => !v)}
-                      aria-label={showRegPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-                    >
-                      {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    required
+                    minLength={8}
+                    placeholder="Create a strong password (e.g. Ethiopia2025!)"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    visible={showRegPassword}
+                    onVisibilityChange={setShowRegPassword}
+                    showStrength
+                    previewLabel="Password Preview"
+                    className="w-full px-3.5 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                  />
                 </div>
 
                 <button

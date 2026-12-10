@@ -6,8 +6,6 @@ import {
   Cpu,
   Database,
   Download,
-  Eye,
-  EyeOff,
   GitBranch,
   Globe2,
   ImagePlus,
@@ -34,6 +32,7 @@ import {
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
 import { AdminAppDownloadsTab } from './AdminAppDownloadsTab';
+import { PasswordInput } from './PasswordInput';
 import { useI18n } from '../i18n/I18nProvider';
 import { EN_DICTIONARY, STATIC_LOCALE_CODES, WORLD_LANGUAGES, findWorldLanguage } from '../i18n/languages';
 import type {
@@ -2212,25 +2211,19 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
               className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
             />
-            <div className="relative">
-              <input
-                type={showCreateUserPw ? 'text' : 'password'}
-                required
-                minLength={8}
-                placeholder="Password (min 8, A-z + 0-9)"
-                value={userForm.password}
-                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-                className="w-full px-3 pr-9 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-              <button
-                type="button"
-                onClick={() => setShowCreateUserPw((v) => !v)}
-                aria-label={showCreateUserPw ? 'Hide password' : 'Show password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-              >
-                {showCreateUserPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-            </div>
+            <PasswordInput
+              required
+              minLength={8}
+              placeholder="Password (min 8, A-z + 0-9)"
+              value={userForm.password}
+              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+              visible={showCreateUserPw}
+              onVisibilityChange={setShowCreateUserPw}
+              compact
+              showStrength
+              previewLabel="Password Preview"
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+            />
             <input
               type="text"
               placeholder="Department"
@@ -2278,26 +2271,21 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   Minimum 8 characters including letters & numbers. Also clears any lockout.
                 </div>
               </div>
-              <div className="relative sm:w-64">
-                <input
-                  type={showResetPwValue ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  autoFocus
-                  placeholder="New strong password"
-                  value={resetPwValue}
-                  onChange={(e) => setResetPwValue(e.target.value)}
-                  className="w-full px-3 pr-9 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowResetPwValue((v) => !v)}
-                  aria-label={showResetPwValue ? 'Hide password' : 'Show password'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-                >
-                  {showResetPwValue ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
+              <PasswordInput
+                required
+                minLength={8}
+                autoFocus
+                placeholder="New strong password"
+                value={resetPwValue}
+                onChange={(e) => setResetPwValue(e.target.value)}
+                visible={showResetPwValue}
+                onVisibilityChange={setShowResetPwValue}
+                compact
+                showStrength
+                previewLabel="New Password Preview"
+                wrapperClassName="sm:w-72"
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -3348,10 +3336,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">SMTP Password</label>
-                <input
-                  type="password"
+                <PasswordInput
                   value={form.smtp_pass || ''}
                   onChange={(e) => setForm({ ...form, smtp_pass: e.target.value })}
+                  compact
+                  previewLabel="SMTP Password Preview"
                   className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
@@ -3464,11 +3453,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                   />
                   Enable Telegram Bot Alerts
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   placeholder="Bot Token (123456:ABC...)"
                   value={channelsCfg.telegram_bot_token}
                   onChange={(e) => setChannelsCfg({ ...channelsCfg, telegram_bot_token: e.target.value })}
+                  compact
+                  previewLabel="Bot Token Preview"
                   className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <input

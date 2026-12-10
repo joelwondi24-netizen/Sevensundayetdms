@@ -23,6 +23,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, downloadFile, getApiActorHeaders } from '../api';
+import { PasswordInput } from './PasswordInput';
 import {
   clearOfflineCache,
   clearPendingQueue,
@@ -1179,14 +1180,16 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 2FA TOTP verification is active on your account. Enter your current password only if you need to disable it.
               </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="password"
+              <div className="flex flex-wrap items-start gap-2">
+                <PasswordInput
                   required
                   value={mfaDisablePassword}
                   onChange={(e) => setMfaDisablePassword(e.target.value)}
                   placeholder="Current password to disable 2FA"
-                  className="flex-1 min-w-[180px] px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  compact
+                  previewLabel="Password Preview"
+                  wrapperClassName="flex-1 min-w-[200px]"
+                  className="w-full px-3 py-2 text-xs bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
                 <button
                   type="submit"
@@ -1221,11 +1224,12 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
               <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                 Current Password
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Enter current password"
+                previewLabel="Current Password Preview"
                 className="w-full px-3 py-2 text-sm bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
@@ -1234,13 +1238,14 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
                 <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                   New Password
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   minLength={8}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="Min 8 chars, letter + number"
+                  showStrength
+                  previewLabel="New Password Preview"
                   className="w-full px-3 py-2 text-sm bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>
@@ -1248,13 +1253,13 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
                 <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                   Confirm New Password
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   minLength={8}
                   value={confirmNewPassword}
                   onChange={(e) => setConfirmNewPassword(e.target.value)}
                   placeholder="Re-enter new password"
+                  previewLabel="Confirm Password Preview"
                   className="w-full px-3 py-2 text-sm bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                 />
               </div>

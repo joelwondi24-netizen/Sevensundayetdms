@@ -5,8 +5,6 @@ import {
   Calculator,
   Check,
   Download,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   FileUp,
   Fingerprint,
@@ -44,6 +42,7 @@ import { printWithAutoFit } from '../utils/printFit';
 import { exportSignedPayrollSummaryPdf } from '../utils/payrollSignedPdf';
 import { ExecutivePayrollAnalytics } from './ExecutivePayrollAnalytics';
 import { ZktecoFingerprintModal } from './ZktecoFingerprintModal';
+import { PasswordInput } from './PasswordInput';
 
 interface HrPayrollModuleProps {
   mode: 'hr' | 'payroll';
@@ -1067,24 +1066,18 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                     <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
                     <span>Portal Login Password (Optional — saves/updates login credentials for the Email Address above)</span>
                   </label>
-                  <div className="relative max-w-md">
-                    <input
-                      type={showEmpLoginPw ? 'text' : 'password'}
-                      minLength={8}
-                      placeholder={editingEmpId !== null ? 'Leave blank to keep existing password, or set new password (min 8, A-z + 0-9)' : 'Optional (min 8 chars, letters & numbers)'}
-                      value={empLoginPassword}
-                      onChange={(e) => setEmpLoginPassword(e.target.value)}
-                      className="w-full px-3 pr-10 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowEmpLoginPw((v) => !v)}
-                      aria-label={showEmpLoginPw ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
-                    >
-                      {showEmpLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    minLength={8}
+                    placeholder={editingEmpId !== null ? 'Leave blank to keep existing password, or set new password (min 8, A-z + 0-9)' : 'Optional (min 8 chars, letters & numbers)'}
+                    value={empLoginPassword}
+                    onChange={(e) => setEmpLoginPassword(e.target.value)}
+                    visible={showEmpLoginPw}
+                    onVisibilityChange={setShowEmpLoginPw}
+                    showStrength
+                    previewLabel="Portal Password Preview"
+                    wrapperClassName="max-w-md"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
                 </div>
               </div>
             </div>

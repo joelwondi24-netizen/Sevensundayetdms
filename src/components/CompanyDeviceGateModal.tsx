@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
 import { useI18n } from '../i18n/I18nProvider';
+import { PasswordInput } from './PasswordInput';
 import type { CompanyDeviceSecurityStatus } from '../types';
 
 interface CompanyDeviceGateModalProps {
@@ -171,18 +172,16 @@ export const CompanyDeviceGateModal: React.FC<CompanyDeviceGateModalProps> = ({
             <label className="block text-xs font-bold text-[#172033] dark:text-slate-200 mb-1">
               {t('gate.enterCode')} {status.company_code_hint ? `(Hint: ${status.company_code_hint})` : ''}
             </label>
-            <div className="relative">
-              <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="password"
-                required
-                autoFocus
-                placeholder={t('gate.enterCode')}
-                value={companyCode}
-                onChange={(e) => setCompanyCode(e.target.value)}
-                className="w-full pl-9 pr-3.5 py-2.5 text-sm font-mono bg-[#F8FAFC] dark:bg-slate-800 text-[#172033] dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
-              />
-            </div>
+            <PasswordInput
+              required
+              autoFocus
+              placeholder={t('gate.enterCode')}
+              value={companyCode}
+              onChange={(e) => setCompanyCode(e.target.value)}
+              leftIcon={<KeyRound className="w-4 h-4" />}
+              previewLabel="Company Code Preview"
+              className="w-full py-2.5 text-sm font-mono bg-[#F8FAFC] dark:bg-slate-800 text-[#172033] dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+            />
           </div>
 
           <button

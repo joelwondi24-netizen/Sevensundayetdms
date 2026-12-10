@@ -16706,19 +16706,20 @@ async function startServer() {
           name: 'disable-vite-hmr-client-ws',
           enforce: 'post',
           transform(code, id) {
-            if (
-              id.replace(/\\/g, '/').includes('/vite/dist/client/client.mjs') &&
-              code.includes('transport.connect(createHMRHandler(handleMessage));')
-            ) {
-              return {
-                code: code.replace(
-                  'transport.connect(createHMRHandler(handleMessage));',
-                  '/* Vite HMR WebSocket disabled when hmr: false */'
-                ),
-                map: null,
-              };
+            if (!id.replace(/\\/g, '/').includes('/vite/dist/client/client.mjs')) {
+              return null;
             }
-            return null;
+            const startMarker = 'const transport = normalizeModuleRunnerTransport((() => {';
+            const endMarker = '})());';
+            const startIdx = code.indexOf(startMarker);
+            if (startIdx === -1) return null;
+            const endIdx = code.indexOf(endMarker, startIdx);
+            if (endIdx === -1) return null;
+            const replaced =
+              code.slice(0, startIdx) +
+              'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });' +
+              code.slice(endIdx + endMarker.length);
+            return { code: replaced, map: null };
           },
         },
       ],
