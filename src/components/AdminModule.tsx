@@ -6,9 +6,12 @@ import {
   Cpu,
   Database,
   Download,
+  Eye,
+  EyeOff,
   GitBranch,
   Globe2,
   ImagePlus,
+  KeyRound,
   Layers,
   Lock,
   Mail,
@@ -364,6 +367,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     job_title: 'Staff',
     role: 'Employee' as UserRole,
   });
+  const [showCreateUserPw, setShowCreateUserPw] = useState(false);
+  const [resetPwUser, setResetPwUser] = useState<UserAccount | null>(null);
+  const [resetPwValue, setResetPwValue] = useState('');
+  const [showResetPwValue, setShowResetPwValue] = useState(false);
+  const [savingResetPw, setSavingResetPw] = useState(false);
   const [smtpTesting, setSmtpTesting] = useState(false);
   const [smtpResult, setSmtpResult] = useState<string | null>(null);
   const [confirmPurgeEmailUsers, setConfirmPurgeEmailUsers] = useState(false);
@@ -655,14 +663,19 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const pw = userForm.password.trim();
-    if (pw.length < 8 || !/[a-zA-Z]/.test(pw) || !/[0-9]/.test(pw)) {
+    setNotice(null);
+    const pw = userForm.password;
+    if (pw.trim().length < 8 || !/[a-zA-Z]/.test(pw) || !/[0-9]/.test(pw)) {
       setError('Password must be at least 8 characters and include both a letter and a number.');
       return;
     }
     try {
-      const created = await api.post<UserAccount>('/api/users', userForm);
-      setUsers((prev) => [...prev, created]);
+      const created = await api.post<UserAccount>('/api/users', {
+        ...userForm,
+        email: userForm.email.trim().toLowerCase(),
+        full_name: userForm.full_name.trim(),
+      });
+      setUsers((prev) => [created, ...prev]);
       setUserForm({
         full_name: '',
         email: '',
@@ -671,9 +684,35 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         job_title: 'Staff',
         role: 'Employee',
       });
-      setNotice(`Created account for ${created.full_name} (${created.role}).`);
+      setNotice(`Created account for ${created.full_name} (${created.email}) — ready to sign in immediately.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create user');
+    }
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetPwUser) return;
+    setError(null);
+    setNotice(null);
+    if (resetPwValue.trim().length < 8 || !/[a-zA-Z]/.test(resetPwValue) || !/[0-9]/.test(resetPwValue)) {
+      setError('New password must be at least 8 characters and include both a letter and a number.');
+      return;
+    }
+    setSavingResetPw(true);
+    try {
+      const updated = await api.put<UserAccount>(`/api/users/${resetPwUser.id}/password`, {
+        password: resetPwValue,
+      });
+      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      setNotice(`Updated password and unlocked account for ${updated.email}.`);
+      setResetPwUser(null);
+      setResetPwValue('');
+      setShowResetPwValue(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset user password');
+    } finally {
+      setSavingResetPw(false);
     }
   };
 
@@ -2173,15 +2212,25 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
               className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
             />
-            <input
-              type="password"
-              required
-              minLength={8}
-              placeholder="Password (min 8, A-z + 0-9)"
-              value={userForm.password}
-              onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
-              className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-            />
+            <div className="relative">
+              <input
+                type={showCreateUserPw ? 'text' : 'password'}
+                required
+                minLength={8}
+                placeholder="Password (min 8, A-z + 0-9)"
+                value={userForm.password}
+                onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
+                className="w-full px-3 pr-9 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCreateUserPw((v) => !v)}
+                aria-label={showCreateUserPw ? 'Hide password' : 'Show password'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+              >
+                {showCreateUserPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
             <input
               type="text"
               placeholder="Department"
@@ -2215,6 +2264,62 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               Add User
             </button>
           </form>
+
+          {resetPwUser && (
+            <form
+              onSubmit={handleAdminResetPassword}
+              className="p-3.5 bg-[#EAF4FF]/70 dark:bg-sky-950/30 border border-[#087CEB]/40 rounded-lg flex flex-col sm:flex-row sm:items-center gap-3 text-xs"
+            >
+              <div className="flex-1 min-w-0">
+                <div className="font-bold text-[#172033] dark:text-white truncate">
+                  Set / Reset Password for {resetPwUser.full_name} ({resetPwUser.email})
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Minimum 8 characters including letters & numbers. Also clears any lockout.
+                </div>
+              </div>
+              <div className="relative sm:w-64">
+                <input
+                  type={showResetPwValue ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoFocus
+                  placeholder="New strong password"
+                  value={resetPwValue}
+                  onChange={(e) => setResetPwValue(e.target.value)}
+                  className="w-full px-3 pr-9 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowResetPwValue((v) => !v)}
+                  aria-label={showResetPwValue ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+                >
+                  {showResetPwValue ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetPwUser(null);
+                    setResetPwValue('');
+                    setShowResetPwValue(false);
+                  }}
+                  className="px-3 py-2 font-semibold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingResetPw}
+                  className="px-3 py-2 font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] disabled:opacity-60 rounded-lg whitespace-nowrap"
+                >
+                  {savingResetPw ? 'Saving...' : 'Save Password'}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
             <table className="w-full text-left border-collapse text-sm">
@@ -2280,6 +2385,18 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                       </td>
                       <td className="py-2.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwUser(u);
+                              setResetPwValue('');
+                              setShowResetPwValue(false);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#18243A] dark:text-sky-200 bg-[#EAF4FF] dark:bg-sky-950/60 hover:bg-[#DBEAFE] border border-[#087CEB]/30 rounded-lg whitespace-nowrap"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
+                            Set Password
+                          </button>
                           {isLocked && (
                             <button
                               type="button"

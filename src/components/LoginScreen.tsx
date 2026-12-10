@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  Eye,
+  EyeOff,
   Fingerprint,
   Globe,
   KeyRound,
-  Lock,
   LogIn,
   ShieldCheck,
   Smartphone,
   UserPlus,
 } from 'lucide-react';
-import { api } from '../api';
+import { ApiError, api } from '../api';
 import { LanguageSwitcher, useI18n } from '../i18n/I18nProvider';
 import {
   getFirebaseAuthorizedOriginStatus,
@@ -48,6 +49,36 @@ function base64UrlToUint8Array(base64url: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+const LAST_LOGIN_EMAIL_KEY = 'ss_etms_last_email';
+
+function loadLastLoginEmail(): string {
+  try {
+    return localStorage.getItem(LAST_LOGIN_EMAIL_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastLoginEmail(email: string) {
+  try {
+    const clean = email.trim().toLowerCase();
+    if (clean) localStorage.setItem(LAST_LOGIN_EMAIL_KEY, clean);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function deriveNameHint(email: string): string {
+  const local = String(email || '').split('@')[0] || '';
+  return local
+    .replace(/[._-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   company,
   onLogin,
@@ -61,13 +92,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 }) => {
   const { t, dir } = useI18n();
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => loadLastLoginEmail());
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [saveIfNew, setSaveIfNew] = useState(false);
+  const [unregisteredOffer, setUnregisteredOffer] = useState<{
+    email: string;
+    fullName: string;
+  } | null>(null);
 
   // Registration fields
   const [regFullName, setRegFullName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
+  const [regEmail, setRegEmail] = useState(() => loadLastLoginEmail());
   const [regPassword, setRegPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
   const [regDepartment, setRegDepartment] = useState('Operations');
   const [regJobTitle, setRegJobTitle] = useState('Staff Member');
   const [regCompanyCode, setRegCompanyCode] = useState('');
@@ -86,6 +124,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [resetEmail, setResetEmail] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
 
   const [bootstrap, setBootstrap] = useState<{
@@ -119,26 +158,61 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       });
   }, []);
 
-  const handlePasswordSubmit = async (e: React.FormEvent) => {
+  const switchAuthTab = (target: 'login' | 'register') => {
+    setError(null);
+    setInfoMsg(null);
+    setUnregisteredOffer(null);
+    if (target === 'register') {
+      if (!regEmail.trim() && email.trim()) setRegEmail(email.trim());
+      if (!regPassword && password) setRegPassword(password);
+      if (!regFullName.trim() && email.trim()) setRegFullName(deriveNameHint(email));
+    } else {
+      if (!email.trim() && regEmail.trim()) setEmail(regEmail.trim());
+      if (!password && regPassword) setPassword(regPassword);
+    }
+    setAuthTab(target);
+  };
+
+  const handlePasswordSubmit = async (e: React.FormEvent, forceSaveAndEnter = false) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    const cleanEmail = email.trim().toLowerCase();
+    const shouldSave = forceSaveAndEnter || saveIfNew;
     try {
       const auth = await api.post<AuthSessionResponse>('/api/auth/login', {
-        email: email.trim(),
+        email: cleanEmail,
         password,
         tenant_id: activeTenantId,
+        ...(shouldSave
+          ? {
+              save_and_enter: true,
+              full_name: unregisteredOffer?.fullName.trim() || deriveNameHint(cleanEmail),
+            }
+          : {}),
       });
       if (auth.mfa_required && auth.mfa_challenge_token) {
         setMfaChallengeToken(auth.mfa_challenge_token);
-        setMfaEmail(auth.email || email.trim());
+        setMfaEmail(auth.email || cleanEmail);
         setMfaCode('');
         return;
       }
+      saveLastLoginEmail(cleanEmail);
+      setUnregisteredOffer(null);
       onLogin(auth);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
+      if (err instanceof ApiError && err.code === 'ACCOUNT_NOT_FOUND') {
+        const matched = (err.details?.matched_employee as { full_name?: string } | null | undefined) || null;
+        setUnregisteredOffer({
+          email: cleanEmail,
+          fullName: matched?.full_name || deriveNameHint(cleanEmail),
+        });
+        setError(err.message);
+      } else {
+        setUnregisteredOffer(null);
+        setError(err instanceof Error ? err.message : 'Sign-in failed');
+      }
     } finally {
       setLoading(false);
     }
@@ -155,6 +229,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         code: mfaCode.trim(),
         tenant_id: activeTenantId,
       });
+      if (auth.user?.email) saveLastLoginEmail(auth.user.email);
       onLogin(auth);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'MFA verification failed');
@@ -168,19 +243,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    const cleanEmail = regEmail.trim().toLowerCase();
     try {
-      if (!bootstrap.hasUsers && regCompanyCode.trim().length < 4) {
-        throw new Error('Company Security Code must be at least 4 characters for initial Admin setup.');
+      if (regPassword.trim().length < 8 || !/[A-Za-z]/.test(regPassword) || !/[0-9]/.test(regPassword)) {
+        throw new Error('Password must be at least 8 characters long and include both a letter and a number.');
+      }
+      if (!bootstrap.hasUsers && regCompanyCode.trim().length > 0 && regCompanyCode.trim().length < 4) {
+        throw new Error('Company Security Code must be at least 4 characters (or leave blank to skip device lock).');
       }
       const auth = await api.post<AuthSessionResponse>('/api/auth/register', {
-        full_name: regFullName.trim(),
-        email: regEmail.trim(),
+        full_name: regFullName.trim() || deriveNameHint(cleanEmail),
+        email: cleanEmail,
         password: regPassword,
         department: regDepartment.trim() || 'Operations',
         job_title: regJobTitle.trim() || 'Staff Member',
         tenant_id: activeTenantId,
-        ...(bootstrap.hasUsers ? {} : { company_code: regCompanyCode.trim() }),
+        ...(!bootstrap.hasUsers && regCompanyCode.trim().length >= 4 ? { company_code: regCompanyCode.trim() } : {}),
       });
+      saveLastLoginEmail(cleanEmail);
       window.dispatchEvent(new Event('sevensunday:device-security-changed'));
       onLogin(auth);
     } catch (err) {
@@ -539,8 +619,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         )}
 
         {error && (
-          <div className="mb-4 px-3.5 py-2.5 text-xs font-medium text-red-700 bg-red-50 dark:bg-red-950/60 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-lg">
-            {error}
+          <div className="mb-4 px-3.5 py-2.5 text-xs font-medium text-red-700 bg-red-50 dark:bg-red-950/60 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-lg space-y-2.5">
+            <div>{error}</div>
+            {unregisteredOffer && authTab === 'login' && (
+              <div className="pt-2 border-t border-red-200/80 dark:border-red-800/80 space-y-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#172033] dark:text-slate-200 mb-1">
+                    Full Name for New Account ({unregisteredOffer.email})
+                  </label>
+                  <input
+                    type="text"
+                    value={unregisteredOffer.fullName}
+                    onChange={(e) =>
+                      setUnregisteredOffer((prev) => (prev ? { ...prev, fullName: e.target.value } : prev))
+                    }
+                    placeholder="Full Name"
+                    className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-900 text-[#172033] dark:text-white border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={(e) => void handlePasswordSubmit(e, true)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] disabled:opacity-60 rounded-lg transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  {loading ? 'Saving Account & Entering...' : 'Save This Email & Password and Enter'}
+                </button>
+              </div>
+            )}
           </div>
         )}
         {infoMsg && (
@@ -660,15 +767,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                     New Password (min. 8 chars, letters & numbers)
                   </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    placeholder="Enter new strong password"
-                    value={resetNewPassword}
-                    onChange={(e) => setResetNewPassword(e.target.value)}
-                    className="w-full px-3 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      placeholder="Enter new strong password"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      className="w-full px-3 pr-10 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+                    >
+                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <button
                   type="submit"
@@ -695,11 +812,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div className="grid grid-cols-2 gap-1 p-1 mb-4 bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs">
               <button
                 type="button"
-                onClick={() => {
-                  setAuthTab('login');
-                  setError(null);
-                  setInfoMsg(null);
-                }}
+                onClick={() => switchAuthTab('login')}
                 className={`py-1.5 font-semibold rounded transition-colors ${
                   authTab === 'login'
                     ? 'bg-[#18243A] text-white'
@@ -710,11 +823,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setAuthTab('register');
-                  setError(null);
-                  setInfoMsg(null);
-                }}
+                onClick={() => switchAuthTab('register')}
                 className={`py-1.5 font-semibold rounded transition-colors ${
                   authTab === 'register'
                     ? 'bg-[#18243A] text-white'
@@ -726,7 +835,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
 
             {authTab === 'login' ? (
-              <form onSubmit={handlePasswordSubmit} className="space-y-4">
+              <form onSubmit={(e) => void handlePasswordSubmit(e, false)} className="space-y-4">
+                {!bootstrap.hasUsers && (
+                  <div className="px-3 py-2 text-[11px] font-medium text-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg">
+                    First-time setup: enter your email & password (min. 8 chars with letters + numbers) to save your Super Administrator account and enter directly.
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                     {t('auth.email', 'Corporate Email')}
@@ -736,7 +850,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     required
                     placeholder="user@sevensundayethiopia.com"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (unregisteredOffer) setUnregisteredOffer(null);
+                    }}
                     className="w-full px-3.5 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
                   />
                 </div>
@@ -761,16 +878,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                   <div className="relative">
                     <input
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
                       required
                       placeholder="Enter your password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                      className="w-full px-3.5 pr-10 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
                     />
-                    <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 </div>
+
+                {bootstrap.hasUsers && (
+                  <label className="flex items-center gap-2 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={saveIfNew}
+                      onChange={(e) => setSaveIfNew(e.target.checked)}
+                      className="rounded border-slate-300 text-[#087CEB] focus:ring-[#087CEB]"
+                    />
+                    <span>If this email is new, save account with this password & sign in</span>
+                  </label>
+                )}
 
                 <button
                   type="submit"
@@ -778,7 +914,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] disabled:opacity-60 rounded-lg transition-colors"
                 >
                   <LogIn className="w-4 h-4" />
-                  {loading ? t('common.loading', 'Signing In...') : t('auth.signIn', 'Sign In to Platform')}
+                  {loading
+                    ? t('common.loading', 'Signing In...')
+                    : !bootstrap.hasUsers || saveIfNew
+                    ? 'Save Email & Enter Platform'
+                    : t('auth.signIn', 'Sign In to Platform')}
                 </button>
               </form>
             ) : (
@@ -821,19 +961,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div className="p-3 rounded-lg bg-[#EAF4FF]/70 dark:bg-sky-950/30 border border-[#087CEB]/35 space-y-1">
                     <label className="flex items-center gap-1.5 text-xs font-bold text-[#172033] dark:text-sky-200">
                       <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
-                      <span>{t('auth.companyCode', 'Company Security Code')} *</span>
+                      <span>{t('auth.companyCode', 'Company Security Code')} (Optional)</span>
                     </label>
                     <input
                       type="text"
-                      required
-                      minLength={4}
-                      placeholder={t('auth.companyCodePlaceholder')}
+                      placeholder={t('auth.companyCodePlaceholder', 'Optional (min 4 chars) to lock other devices')}
                       value={regCompanyCode}
                       onChange={(e) => setRegCompanyCode(e.target.value)}
                       className="w-full px-3 py-2 text-sm font-mono text-[#172033] dark:text-white bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
                     />
                     <p className="text-[10px] text-slate-600 dark:text-slate-400">
-                      Your current Admin device is auto-registered and verified. All future company devices must enter this code after Admin registration.
+                      Optional: leave blank for normal email & password access from any device, or enter 4+ characters to require device verification on future devices.
                     </p>
                   </div>
                 )}
@@ -873,15 +1011,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
                     {t('auth.password', 'Password')} (min. 8 characters, letters & numbers) *
                   </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={8}
-                    placeholder="Create a strong password (e.g. Ethiopia2025!)"
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showRegPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      placeholder="Create a strong password (e.g. Ethiopia2025!)"
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      className="w-full px-3.5 pr-10 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRegPassword((v) => !v)}
+                      aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+                    >
+                      {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 <button
@@ -894,7 +1042,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     ? t('common.loading', 'Creating Account...')
                     : !bootstrap.hasUsers
                     ? t('auth.createAdmin')
-                    : 'Create Corporate Account'}
+                    : 'Save & Enter Workspace'}
                 </button>
               </form>
             )}

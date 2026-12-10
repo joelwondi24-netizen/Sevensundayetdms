@@ -5,10 +5,13 @@ import {
   Calculator,
   Check,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileUp,
   Fingerprint,
   ImagePlus,
+  KeyRound,
   Minus,
   Pencil,
   Play,
@@ -216,6 +219,8 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
   const emptyEmpForm = DEFAULT_EMP_FORM;
 
   const [empForm, setEmpForm] = useState(() => loadHrEmpDraft()?.empForm ?? DEFAULT_EMP_FORM);
+  const [empLoginPassword, setEmpLoginPassword] = useState('');
+  const [showEmpLoginPw, setShowEmpLoginPw] = useState(false);
 
   useEffect(() => {
     if (mode !== 'hr') return;
@@ -798,9 +803,22 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
               setError(null);
               setNotice(null);
               try {
+                if (empLoginPassword) {
+                  if (!empForm.email.trim()) {
+                    throw new Error('Please enter an Email Address to set a Portal Login Password.');
+                  }
+                  if (
+                    empLoginPassword.trim().length < 8 ||
+                    !/[A-Za-z]/.test(empLoginPassword) ||
+                    !/[0-9]/.test(empLoginPassword)
+                  ) {
+                    throw new Error('Portal Login Password must be at least 8 characters and include both a letter and a number.');
+                  }
+                }
                 const payload = {
                   ...empForm,
                   basic_salary: Number(empForm.basic_salary) || 0,
+                  ...(empLoginPassword ? { login_password: empLoginPassword } : {}),
                 };
                 if (editingEmpId !== null) {
                   const updated = await api.put<EmployeeProfile>(`/api/employees/${editingEmpId}`, payload);
@@ -808,23 +826,35 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                   setSelectedEmpCard(updated);
                   setEditingEmpId(null);
                   setEmpForm(emptyEmpForm);
+                  setEmpLoginPassword('');
+                  setShowEmpLoginPw(false);
                   try {
                     localStorage.removeItem(HR_EMP_DRAFT_KEY);
                   } catch {
                     // ignore
                   }
-                  setNotice(`Saved changes to ${updated.full_name} (${updated.employee_id}) — existing files preserved.`);
+                  setNotice(
+                    `Saved changes to ${updated.full_name} (${updated.employee_id}) — existing files preserved${
+                      empLoginPassword ? ' & portal login password saved' : ''
+                    }.`
+                  );
                 } else {
                   const created = await api.post<EmployeeProfile>('/api/employees', payload);
                   setEmployees((prev) => [created, ...prev]);
                   setSelectedEmpCard(created);
                   setEmpForm(emptyEmpForm);
+                  setEmpLoginPassword('');
+                  setShowEmpLoginPw(false);
                   try {
                     localStorage.removeItem(HR_EMP_DRAFT_KEY);
                   } catch {
                     // ignore
                   }
-                  setNotice(`Saved & registered ${created.full_name} (${created.employee_id}). Please scan their real finger on ZKTeco K40.`);
+                  setNotice(
+                    `Saved & registered ${created.full_name} (${created.employee_id})${
+                      empLoginPassword ? ' with portal login email & password' : ''
+                    }. Please scan their real finger on ZKTeco K40.`
+                  );
                   setFpModalState({ emp: created, isNew: true });
                 }
                 onRefreshDashboard();
@@ -1032,6 +1062,30 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                     className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
                 </div>
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                    <KeyRound className="w-3.5 h-3.5 text-[#087CEB]" />
+                    <span>Portal Login Password (Optional — saves/updates login credentials for the Email Address above)</span>
+                  </label>
+                  <div className="relative max-w-md">
+                    <input
+                      type={showEmpLoginPw ? 'text' : 'password'}
+                      minLength={8}
+                      placeholder={editingEmpId !== null ? 'Leave blank to keep existing password, or set new password (min 8, A-z + 0-9)' : 'Optional (min 8 chars, letters & numbers)'}
+                      value={empLoginPassword}
+                      onChange={(e) => setEmpLoginPassword(e.target.value)}
+                      className="w-full px-3 pr-10 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowEmpLoginPw((v) => !v)}
+                      aria-label={showEmpLoginPw ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#087CEB]"
+                    >
+                      {showEmpLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1092,6 +1146,8 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                       onClick={() => {
                         setEditingEmpId(null);
                         setEmpForm(emptyEmpForm);
+                        setEmpLoginPassword('');
+                        setShowEmpLoginPw(false);
                         try {
                           localStorage.removeItem(HR_EMP_DRAFT_KEY);
                         } catch {

@@ -114,18 +114,37 @@ function getTenantCacheKey(url: string): string {
   return `t${activeTenantId}:${url}`;
 }
 
-async function parseErrorMessage(res: Response): Promise<string> {
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  details?: Record<string, unknown>;
+
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
   try {
-    const data = await res.json();
+    const data = (await res.json()) as Record<string, unknown>;
     if (res.status === 403 && data && data.code === 'COMPANY_DEVICE_UNVERIFIED') {
       window.dispatchEvent(new CustomEvent('sevensunday:device-unverified'));
     }
-    if (data && typeof data.error === 'string') return data.error;
-    if (data && typeof data.message === 'string') return data.message;
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+    if (data && typeof data.error === 'string') {
+      return new ApiError(data.error, res.status, code, data);
+    }
+    if (data && typeof data.message === 'string') {
+      return new ApiError(data.message, res.status, code, data);
+    }
   } catch {
     // ignore
   }
-  return `Request failed (${res.status})`;
+  return new ApiError(`Request failed (${res.status})`, res.status);
 }
 
 async function request<T>(
@@ -146,7 +165,7 @@ async function request<T>(
         if (res.status === 401 && !url.startsWith('/api/auth/')) {
           window.dispatchEvent(new CustomEvent('sevensunday:unauthorized'));
         }
-        throw new Error(await parseErrorMessage(res));
+        throw await parseErrorResponse(res);
       }
       const data = (await res.json()) as T;
       void cacheGetResponse(cacheKey, data);
@@ -176,7 +195,7 @@ async function request<T>(
       if (res.status === 401 && !url.startsWith('/api/auth/')) {
         window.dispatchEvent(new CustomEvent('sevensunday:unauthorized'));
       }
-      throw new Error(await parseErrorMessage(res));
+      throw await parseErrorResponse(res);
     }
     if (res.status === 204) {
       return {} as T;
@@ -204,7 +223,7 @@ export async function downloadFile(url: string, filename: string): Promise<void>
     if (res.status === 401 && !url.startsWith('/api/auth/')) {
       window.dispatchEvent(new CustomEvent('sevensunday:unauthorized'));
     }
-    throw new Error(await parseErrorMessage(res));
+    throw await parseErrorResponse(res);
   }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);

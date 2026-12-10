@@ -1666,14 +1666,50 @@ function verifyPassword(password: string, stored: string): boolean {
   return false;
 }
 
+function verifyPasswordWithCompat(password: string, stored: string): boolean {
+  if (verifyPassword(password, stored)) return true;
+  const trimmed = password.trim();
+  if (trimmed && trimmed !== password && verifyPassword(trimmed, stored)) {
+    return true;
+  }
+  return false;
+}
+
 function validatePasswordStrength(password: string): string | null {
-  if (!password || password.length < 8) {
+  if (!password || password.trim().length < 8) {
     return 'Password must be at least 8 characters long.';
   }
   if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
     return 'Password must contain at least one letter and one number.';
   }
   return null;
+}
+
+function deriveDisplayNameFromEmail(email: string): string {
+  const local = String(email || '').split('@')[0] || 'User';
+  const parts = local
+    .replace(/[._-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Corporate User';
+  const joined = parts
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+  return joined.length >= 2 ? joined : `${joined} User`;
+}
+
+function allocateNextUserEmployeeCode(): string {
+  let codeNum = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c + 1;
+  let empCode = `SS-USR-${String(codeNum).padStart(3, '0')}`;
+  while (
+    db.prepare('SELECT 1 FROM employees WHERE employee_id = ?').get(empCode) ||
+    db.prepare('SELECT 1 FROM users WHERE employee_code = ?').get(empCode)
+  ) {
+    codeNum += 1;
+    empCode = `SS-USR-${String(codeNum).padStart(3, '0')}`;
+  }
+  return empCode;
 }
 
 function sha256Hex(val: string): string {
@@ -3169,19 +3205,19 @@ app.get('/api/auth/bootstrap-status', (_req, res) => {
 
 app.post('/api/auth/register', (req, res) => {
   const b = req.body || {};
-  const fullName = String(b.full_name || '').trim();
   const email = String(b.email || '').trim().toLowerCase();
+  const fullName = String(b.full_name || '').trim() || deriveDisplayNameFromEmail(email);
   const password = String(b.password || '');
   const department = String(b.department || 'Operations').trim() || 'Operations';
   const jobTitle = String(b.job_title || 'Staff Member').trim() || 'Staff Member';
   const requestedTid = Number(b.tenant_id || req.headers['x-tenant-id'] || 1);
 
-  if (!fullName || fullName.length < 2) {
-    res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
-    return;
-  }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     res.status(400).json({ error: 'Please provide a valid corporate email address.' });
+    return;
+  }
+  if (!fullName || fullName.length < 2) {
+    res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
     return;
   }
   const pwErr = validatePasswordStrength(password);
@@ -3211,7 +3247,7 @@ app.post('/api/auth/register', (req, res) => {
 
   const setupCompanyCode = String(b.company_code || '').trim();
   if (userCount === 0 && setupCompanyCode && setupCompanyCode.length < 4) {
-    res.status(400).json({ error: 'Company Security Code must be at least 4 characters long.' });
+    res.status(400).json({ error: 'Company Security Code must be at least 4 characters long (or leave blank to skip device lock).' });
     return;
   }
 
@@ -3220,15 +3256,14 @@ app.post('/api/auth/register', (req, res) => {
   const reqDeviceOs = String(b.device_os || String(req.headers['user-agent'] || '').slice(0, 80)).trim();
 
   const now = new Date().toISOString();
-  let codeNum = userCount + 1;
-  let empCode = `SS-USR-${String(codeNum).padStart(3, '0')}`;
-  while (
-    db.prepare('SELECT 1 FROM employees WHERE employee_id = ?').get(empCode) ||
-    db.prepare('SELECT 1 FROM users WHERE employee_code = ?').get(empCode)
-  ) {
-    codeNum += 1;
-    empCode = `SS-USR-${String(codeNum).padStart(3, '0')}`;
-  }
+  const matchedEmp = db
+    .prepare('SELECT id, employee_id, department, job_title FROM employees WHERE lower(email) = lower(?) AND tenant_id = ? LIMIT 1')
+    .get(email, effectiveTid) as
+    | { id: number; employee_id: string; department: string; job_title: string }
+    | undefined;
+  const empCode = matchedEmp?.employee_id || allocateNextUserEmployeeCode();
+  const effectiveDept = matchedEmp?.department || department;
+  const effectiveJobTitle = matchedEmp?.job_title || (userCount === 0 ? 'Super Administrator' : jobTitle);
   const hashedPw = hashPassword(password);
 
   const tx = db.transaction(() => {
@@ -3243,8 +3278,8 @@ app.post('/api/auth/register', (req, res) => {
         fullName,
         email,
         hashedPw,
-        department,
-        jobTitle,
+        effectiveDept,
+        effectiveJobTitle,
         assignedRole,
         String(b.preferred_language || 'en').trim() || 'en',
         now,
@@ -3253,17 +3288,16 @@ app.post('/api/auth/register', (req, res) => {
       );
     const newId = Number(info.lastInsertRowid);
 
-    const empExists = db.prepare('SELECT id FROM employees WHERE lower(email) = lower(?) AND tenant_id = ?').get(email, effectiveTid);
-    if (!empExists) {
+    if (!matchedEmp) {
       db.prepare(
         `INSERT INTO employees (
           tenant_id, employee_id, full_name, email, department, job_title, employment_type,
           start_date, basic_salary, status, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
-      ).run(effectiveTid, empCode, fullName, email, department, jobTitle, eatToday(), now);
+      ).run(effectiveTid, empCode, fullName, email, effectiveDept, effectiveJobTitle, eatToday(), now);
     }
 
-    // First-time Admin setup: initialize Company Code + exempt/auto-verify first Admin workstation so all subsequent devices are gated
+    // First-time Admin setup: initialize Company Code + exempt/auto-verify first Admin workstation if code provided
     if (userCount === 0 && setupCompanyCode.length >= 4) {
       const codeHash = sha256Hex(`SS-COMP-CODE:${setupCompanyCode}`);
       const codeHint = `${setupCompanyCode.slice(0, 2)}${'*'.repeat(Math.max(2, setupCompanyCode.length - 3))}${setupCompanyCode.slice(-1)}`;
@@ -3306,11 +3340,12 @@ app.post('/api/auth/register', (req, res) => {
     .prepare('SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, preferred_language, last_login, created_at FROM users WHERE id = ?')
     .get(userId) as Record<string, unknown>;
   const { token, encryptedSyncKey } = createSessionToken(userId, effectiveTid, 'register', req);
+  checkpointDatabase('PASSIVE');
 
   void dispatchNotification(effectiveTid, {
     event_type: 'USER_REGISTER',
     title: `New Corporate Account: ${fullName}`,
-    message: `${email} joined ${department} (${assignedRole}).`,
+    message: `${email} joined ${effectiveDept} (${assignedRole}).`,
     severity: 'info',
     module: 'admin',
     recipientEmail: email,
@@ -3325,11 +3360,19 @@ app.post('/api/auth/register', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
-  const { email, password, tenant_id } = req.body || {};
+  const b = req.body || {};
+  const { email, password, tenant_id } = b;
   const cleanEmail = String(email || '').trim().toLowerCase();
+  const rawPassword = String(password || '');
+  const saveAndEnter = Boolean(b.save_and_enter);
   const ip = getClientIp(req);
   const ua = String(req.headers['user-agent'] || '').slice(0, 240);
   const now = new Date().toISOString();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Please provide a valid corporate email address.', code: 'INVALID_EMAIL' });
+    return;
+  }
 
   const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(cleanEmail) as
     | (Record<string, unknown> & {
@@ -3346,7 +3389,122 @@ app.post('/api/auth/login', (req, res) => {
       })
     | undefined;
 
-  if (user?.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
+  if (!user) {
+    const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+    const matchedEmp = db
+      .prepare('SELECT id, tenant_id, employee_id, full_name, department, job_title FROM employees WHERE lower(email) = lower(?) ORDER BY id DESC LIMIT 1')
+      .get(cleanEmail) as
+      | { id: number; tenant_id: number; employee_id: string; full_name: string; department: string; job_title: string }
+      | undefined;
+
+    if (userCount === 0 || saveAndEnter) {
+      const pwErr = validatePasswordStrength(rawPassword);
+      if (pwErr) {
+        res.status(400).json({ error: pwErr, code: 'WEAK_PASSWORD' });
+        return;
+      }
+
+      const requestedTid = Number(tenant_id || req.headers['x-tenant-id'] || matchedEmp?.tenant_id || 1);
+      const targetTenant = db.prepare('SELECT id, status FROM tenants WHERE id = ?').get(requestedTid) as
+        | { id: number; status: string }
+        | undefined;
+      const effectiveTid = targetTenant ? targetTenant.id : 1;
+      const assignedRole = userCount === 0 ? 'Super Administrator' : 'Employee';
+      const fullName = String(b.full_name || '').trim() || matchedEmp?.full_name || deriveDisplayNameFromEmail(cleanEmail);
+      const department = matchedEmp?.department || String(b.department || 'Operations').trim() || 'Operations';
+      const jobTitle = matchedEmp?.job_title || (userCount === 0 ? 'Super Administrator' : 'Staff Member');
+      const empCode = matchedEmp?.employee_id || allocateNextUserEmployeeCode();
+      const hashedPw = hashPassword(rawPassword);
+
+      const newUserId = db.transaction(() => {
+        const info = db
+          .prepare(
+            `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, preferred_language, last_login, password_changed_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?, ?)`
+          )
+          .run(
+            effectiveTid,
+            empCode,
+            fullName,
+            cleanEmail,
+            hashedPw,
+            department,
+            jobTitle,
+            assignedRole,
+            String(b.preferred_language || 'en').trim() || 'en',
+            now,
+            now,
+            now
+          );
+        const createdId = Number(info.lastInsertRowid);
+
+        if (!matchedEmp) {
+          db.prepare(
+            `INSERT INTO employees (
+              tenant_id, employee_id, full_name, email, department, job_title, employment_type,
+              start_date, basic_salary, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
+          ).run(effectiveTid, empCode, fullName, cleanEmail, department, jobTitle, eatToday(), now);
+        }
+
+        db.prepare('INSERT INTO login_attempts (email, ip_address, user_agent, success, reason, created_at) VALUES (?, ?, ?, 1, ?, ?)').run(
+          cleanEmail,
+          ip,
+          ua,
+          userCount === 0 ? 'First-Run Admin Bootstrap' : 'Saved Account & Signed In',
+          now
+        );
+        db.prepare(
+          'INSERT INTO audit_logs (tenant_id, actor_name, actor_role, action, module, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).run(
+          effectiveTid,
+          fullName,
+          assignedRole,
+          'REGISTER',
+          'Auth',
+          `Saved & registered corporate account ${cleanEmail} (${assignedRole})`,
+          now
+        );
+        return createdId;
+      })();
+
+      const createdUser = db
+        .prepare('SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, preferred_language, last_login, created_at FROM users WHERE id = ?')
+        .get(newUserId) as Record<string, unknown>;
+      const { token, encryptedSyncKey } = createSessionToken(newUserId, effectiveTid, 'password', req);
+      checkpointDatabase('PASSIVE');
+      res.json({
+        user: createdUser,
+        token,
+        auth_method: 'password',
+        account_created: true,
+        encrypted_sync_key: encryptedSyncKey,
+      });
+      return;
+    }
+
+    db.prepare('INSERT INTO login_attempts (email, ip_address, user_agent, success, reason, created_at) VALUES (?, ?, ?, 0, ?, ?)').run(
+      cleanEmail,
+      ip,
+      ua,
+      'Account not registered',
+      now
+    );
+    res.status(401).json({
+      error: 'No account is registered with this email yet. Click "Save This Email & Password and Enter" below to create it and sign in.',
+      code: 'ACCOUNT_NOT_FOUND',
+      matched_employee: matchedEmp
+        ? {
+            full_name: matchedEmp.full_name,
+            department: matchedEmp.department,
+            job_title: matchedEmp.job_title,
+          }
+        : null,
+    });
+    return;
+  }
+
+  if (user.locked_until && new Date(user.locked_until).getTime() > Date.now()) {
     db.prepare('INSERT INTO login_attempts (email, ip_address, user_agent, success, reason, created_at) VALUES (?, ?, ?, 0, ?, ?)').run(
       cleanEmail,
       ip,
@@ -3357,11 +3515,20 @@ app.post('/api/auth/login', (req, res) => {
     const unlockAt = new Date(user.locked_until).toLocaleTimeString();
     res.status(423).json({
       error: `Account temporarily locked after repeated failed login attempts. Try again after ${unlockAt} or contact System Administrator.`,
+      code: 'ACCOUNT_LOCKED',
     });
     return;
   }
 
-  if (!user || !verifyPassword(String(password || ''), String(user.password || ''))) {
+  if (!String(user.password || '').trim()) {
+    res.status(401).json({
+      error: 'This account has no password configured yet. Sign in with Google / Biometric or ask an Administrator to set a password.',
+      code: 'NO_PASSWORD_SET',
+    });
+    return;
+  }
+
+  if (!verifyPasswordWithCompat(rawPassword, String(user.password || ''))) {
     db.prepare('INSERT INTO login_attempts (email, ip_address, user_agent, success, reason, created_at) VALUES (?, ?, ?, 0, ?, ?)').run(
       cleanEmail,
       ip,
@@ -3369,37 +3536,41 @@ app.post('/api/auth/login', (req, res) => {
       'Invalid credentials',
       now
     );
-    if (user) {
-      const nextFails = (Number(user.failed_login_attempts) || 0) + 1;
-      const shouldLock = nextFails >= 5;
-      const lockUntil = shouldLock ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
-      db.prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?').run(
-        nextFails,
-        lockUntil,
-        user.id
-      );
-      if (shouldLock) {
-        db.prepare(
-          'INSERT INTO audit_logs (tenant_id, actor_name, actor_role, action, module, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).run(user.tenant_id || 1, user.full_name, user.role, 'ACCOUNT_LOCKED', 'Security', `Locked account ${cleanEmail} after 5 failed sign-in attempts (${ip})`, now);
-        void dispatchNotification(user.tenant_id || 1, {
-          event_type: 'SECURITY_LOCKOUT',
-          title: `Security Lockout: ${user.email}`,
-          message: `Account locked for 15 minutes after 5 failed login attempts from ${ip}.`,
-          severity: 'critical',
-          module: 'audit',
-          recipientEmail: user.email,
-        });
-        res.status(423).json({ error: 'Account locked for 15 minutes due to 5 consecutive failed password attempts.' });
-        return;
-      }
+    const nextFails = (Number(user.failed_login_attempts) || 0) + 1;
+    const shouldLock = nextFails >= 5;
+    const lockUntil = shouldLock ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+    db.prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?').run(
+      nextFails,
+      lockUntil,
+      user.id
+    );
+    if (shouldLock) {
+      db.prepare(
+        'INSERT INTO audit_logs (tenant_id, actor_name, actor_role, action, module, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(user.tenant_id || 1, user.full_name, user.role, 'ACCOUNT_LOCKED', 'Security', `Locked account ${cleanEmail} after 5 failed sign-in attempts (${ip})`, now);
+      void dispatchNotification(user.tenant_id || 1, {
+        event_type: 'SECURITY_LOCKOUT',
+        title: `Security Lockout: ${user.email}`,
+        message: `Account locked for 15 minutes after 5 failed login attempts from ${ip}.`,
+        severity: 'critical',
+        module: 'audit',
+        recipientEmail: user.email,
+      });
+      res.status(423).json({
+        error: 'Account locked for 15 minutes due to 5 consecutive failed password attempts.',
+        code: 'ACCOUNT_LOCKED',
+      });
+      return;
     }
-    res.status(401).json({ error: 'Invalid corporate email or password.' });
+    res.status(401).json({
+      error: 'Invalid corporate email or password.',
+      code: 'INVALID_CREDENTIALS',
+    });
     return;
   }
 
   if (user.status === 'Suspended') {
-    res.status(403).json({ error: 'Account is suspended. Contact System Administrator.' });
+    res.status(403).json({ error: 'Account is suspended. Contact System Administrator.', code: 'ACCOUNT_SUSPENDED' });
     return;
   }
 
@@ -3444,6 +3615,7 @@ app.post('/api/auth/login', (req, res) => {
   ).run(effectiveTid, user.full_name, user.role, 'LOGIN', 'Auth', `Signed in via Corporate Email (${user.role})`, now);
   const { password: _pw, mfa_secret: _ms, ...safe } = user;
   const { token, encryptedSyncKey } = createSessionToken(user.id, effectiveTid, 'password', req);
+  checkpointDatabase('PASSIVE');
   res.json({
     user: { ...safe, tenant_id: effectiveTid, last_login: now },
     token,
@@ -3564,7 +3736,7 @@ app.post('/api/auth/change-password', (req: AuthedRequest, res) => {
   const currentPw = String(req.body?.current_password || '');
   const newPw = String(req.body?.new_password || '');
   const row = db.prepare('SELECT password FROM users WHERE id = ?').get(user.id) as { password: string } | undefined;
-  if (!row || !verifyPassword(currentPw, row.password)) {
+  if (!row || !verifyPasswordWithCompat(currentPw, row.password)) {
     res.status(401).json({ error: 'Current password is incorrect.' });
     return;
   }
@@ -3580,6 +3752,7 @@ app.post('/api/auth/change-password', (req: AuthedRequest, res) => {
     user.id
   );
   logAudit(req, 'PASSWORD_CHANGE', 'Security', `Changed password for ${user.email}`, user.tenant_id);
+  checkpointDatabase('PASSIVE');
   res.json({ ok: true });
 });
 
@@ -3673,6 +3846,7 @@ app.post('/api/auth/password-reset/confirm', (req, res) => {
     db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(row.user_id);
   });
   tx();
+  checkpointDatabase('PASSIVE');
   res.json({ ok: true, message: 'Password updated successfully. Please sign in with your new password.' });
 });
 
@@ -3735,7 +3909,7 @@ app.post('/api/auth/google', async (req, res) => {
     return;
   }
 
-  const user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(verifiedEmail) as
+  let user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(verifiedEmail) as
     | (Record<string, unknown> & {
         id: number;
         full_name: string;
@@ -3744,21 +3918,55 @@ app.post('/api/auth/google', async (req, res) => {
         tenant_id: number;
       })
     | undefined;
-  if (!user) {
-    res.status(403).json({
-      error: `No provisioned corporate account matches ${verifiedEmail}. Ask your System Administrator to provision your account first.`,
-    });
-    return;
-  }
-  if (user.status === 'Suspended') {
-    res.status(403).json({ error: 'Account is suspended. Contact System Administrator.' });
-    return;
-  }
   const targetTenant = db.prepare('SELECT id, status, brand_name FROM tenants WHERE id = ?').get(requestedTid) as
     | { id: number; status: string; brand_name: string }
     | undefined;
   const effectiveTid = targetTenant ? targetTenant.id : 1;
   const now = new Date().toISOString();
+
+  if (!user) {
+    const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+    const matchedEmp = db
+      .prepare('SELECT id, employee_id, full_name, department, job_title FROM employees WHERE lower(email) = lower(?) ORDER BY id DESC LIMIT 1')
+      .get(verifiedEmail) as
+      | { id: number; employee_id: string; full_name: string; department: string; job_title: string }
+      | undefined;
+
+    if (userCount === 0 || matchedEmp) {
+      const assignedRole = userCount === 0 ? 'Super Administrator' : 'Employee';
+      const fullName = matchedEmp?.full_name || deriveDisplayNameFromEmail(verifiedEmail);
+      const department = matchedEmp?.department || 'Operations';
+      const jobTitle = matchedEmp?.job_title || (userCount === 0 ? 'Super Administrator' : 'Staff Member');
+      const empCode = matchedEmp?.employee_id || allocateNextUserEmployeeCode();
+      const newUserId = db.transaction(() => {
+        const info = db
+          .prepare(
+            `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, last_login, created_at)
+             VALUES (?, ?, ?, ?, '', ?, ?, ?, 'Active', ?, ?)`
+          )
+          .run(effectiveTid, empCode, fullName, verifiedEmail, department, jobTitle, assignedRole, now, now);
+        if (!matchedEmp) {
+          db.prepare(
+            `INSERT INTO employees (
+              tenant_id, employee_id, full_name, email, department, job_title, employment_type,
+              start_date, basic_salary, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
+          ).run(effectiveTid, empCode, fullName, verifiedEmail, department, jobTitle, eatToday(), now);
+        }
+        return Number(info.lastInsertRowid);
+      })();
+      user = db.prepare('SELECT * FROM users WHERE id = ?').get(newUserId) as typeof user;
+    } else {
+      res.status(403).json({
+        error: `No provisioned corporate account matches ${verifiedEmail}. Sign in or save an account with email & password, or ask your System Administrator to provision your account.`,
+      });
+      return;
+    }
+  }
+  if (!user || user.status === 'Suspended') {
+    res.status(403).json({ error: 'Account is suspended. Contact System Administrator.' });
+    return;
+  }
   db.prepare('UPDATE users SET last_login = ? WHERE id = ?').run(now, user.id);
   db.prepare(
     'INSERT INTO audit_logs (tenant_id, actor_name, actor_role, action, module, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
@@ -3766,6 +3974,7 @@ app.post('/api/auth/google', async (req, res) => {
 
   const { password: _pw, mfa_secret: _ms, ...safe } = user;
   const { token, encryptedSyncKey } = createSessionToken(user.id, effectiveTid, 'google', req);
+  checkpointDatabase('PASSIVE');
   res.json({
     user: { ...safe, tenant_id: effectiveTid, last_login: now },
     token,
@@ -4465,52 +4674,110 @@ app.post('/api/users', (req, res) => {
   if (!requireRole(req, res, USER_ADMIN_ROLES, 'create corporate user accounts')) return;
   const tid = getTenantId(req);
   const b = req.body || {};
-  const rawPw = String(b.password || '').trim();
+  const cleanEmail = String(b.email || '').trim().toLowerCase();
+  const fullName = String(b.full_name || '').trim() || deriveDisplayNameFromEmail(cleanEmail);
+  const rawPw = String(b.password || '');
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Please provide a valid corporate email address.' });
+    return;
+  }
+  if (!fullName || fullName.length < 2) {
+    res.status(400).json({ error: 'Full name is required (at least 2 characters).' });
+    return;
+  }
   const pwErr = validatePasswordStrength(rawPw);
   if (pwErr) {
     res.status(400).json({ error: pwErr });
     return;
   }
+  const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(cleanEmail);
+  if (existingUser) {
+    res.status(409).json({ error: 'A user account with this email already exists.' });
+    return;
+  }
+
   const now = new Date().toISOString();
-  const code = b.employee_code || `SS-T${tid}-USR-${Math.floor(100 + Math.random() * 900)}`;
+  const matchedEmp = db
+    .prepare('SELECT id, employee_id, department, job_title FROM employees WHERE lower(email) = lower(?) AND tenant_id = ? LIMIT 1')
+    .get(cleanEmail, tid) as
+    | { id: number; employee_id: string; department: string; job_title: string }
+    | undefined;
+  const code = String(b.employee_code || matchedEmp?.employee_id || allocateNextUserEmployeeCode()).trim();
+  const department = String(b.department || matchedEmp?.department || 'Operations').trim() || 'Operations';
+  const jobTitle = String(b.job_title || matchedEmp?.job_title || 'Staff').trim() || 'Staff';
+  const role = String(b.role || 'Employee').trim() || 'Employee';
+
   try {
-    const info = db
-      .prepare(
-        `
-      INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, password_changed_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)
-    `
-      )
-      .run(
-        tid,
-        code,
-        String(b.full_name || '').trim(),
-        String(b.email || '').trim().toLowerCase(),
-        hashPassword(rawPw),
-        b.department || 'Operations',
-        b.job_title || 'Staff',
-        b.role || 'Employee',
-        now,
-        now
-      );
+    const newId = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, password_changed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+        )
+        .run(tid, code, fullName, cleanEmail, hashPassword(rawPw), department, jobTitle, role, now, now);
+      if (!matchedEmp && !db.prepare('SELECT 1 FROM employees WHERE employee_id = ?').get(code)) {
+        db.prepare(
+          `INSERT INTO employees (
+            tenant_id, employee_id, full_name, email, department, job_title, employment_type,
+            start_date, basic_salary, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
+        ).run(tid, code, fullName, cleanEmail, department, jobTitle, eatToday(), now);
+      }
+      return Number(info.lastInsertRowid);
+    })();
     const created = db
       .prepare(
         'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
       )
-      .get(info.lastInsertRowid);
-    logAudit(req, 'CREATE', 'Users', `Created user ${b.email} (${b.role})`, tid);
+      .get(newId);
+    logAudit(req, 'CREATE', 'Users', `Created user ${cleanEmail} (${role})`, tid);
+    checkpointDatabase('PASSIVE');
     void dispatchNotification(tid, {
       event_type: 'USER_REGISTER',
-      title: `Account Created: ${b.full_name}`,
-      message: `Created ${b.role} account for ${b.email}.`,
+      title: `Account Created: ${fullName}`,
+      message: `Created ${role} account for ${cleanEmail}.`,
       severity: 'info',
       module: 'admin',
-      recipientEmail: String(b.email || '').trim(),
+      recipientEmail: cleanEmail,
     });
     res.status(201).json(created);
   } catch (err) {
     res.status(409).json({ error: err instanceof Error ? err.message : 'User email already exists' });
   }
+});
+
+app.put('/api/users/:id/password', (req, res) => {
+  if (!requireRole(req, res, USER_ADMIN_ROLES, 'set or reset user passwords')) return;
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT id, email, full_name, tenant_id FROM users WHERE id = ?').get(id) as
+    | { id: number; email: string; full_name: string; tenant_id: number }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'User account not found.' });
+    return;
+  }
+  const newPw = String(req.body?.password || '');
+  const pwErr = validatePasswordStrength(newPw);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
+    return;
+  }
+  const now = new Date().toISOString();
+  db.transaction(() => {
+    db.prepare(
+      'UPDATE users SET password = ?, password_changed_at = ?, failed_login_attempts = 0, locked_until = NULL, must_change_password = 0 WHERE id = ?'
+    ).run(hashPassword(newPw), now, id);
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(id);
+  })();
+  const updated = db
+    .prepare(
+      'SELECT id, tenant_id, employee_code, full_name, email, department, job_title, role, status, mfa_enabled, failed_login_attempts, locked_until, last_login, created_at FROM users WHERE id = ?'
+    )
+    .get(id);
+  logAudit(req, 'PASSWORD_RESET_ADMIN', 'Security', `Administrator updated password for ${target.email}`, target.tenant_id || 1);
+  checkpointDatabase('PASSIVE');
+  res.json(updated);
 });
 
 app.patch('/api/users/:id/status', (req, res) => {
@@ -4530,6 +4797,7 @@ app.patch('/api/users/:id/status', (req, res) => {
     )
     .get(id);
   logAudit(req, 'UPDATE', 'Users', `Updated user #${id} role/status`);
+  checkpointDatabase('PASSIVE');
   res.json(updated);
 });
 
@@ -4543,6 +4811,7 @@ app.post('/api/users/:id/unlock', (req, res) => {
     )
     .get(id);
   logAudit(req, 'UNLOCK', 'Security', `Cleared login lockout for user #${id}`);
+  checkpointDatabase('PASSIVE');
   res.json(updated);
 });
 
@@ -4575,6 +4844,7 @@ app.post('/api/users/purge-email-users', (req: AuthedRequest, res) => {
     `Removed ${deletedCount} email-registered user account(s) including Super Administrators`,
     tid
   );
+  checkpointDatabase('PASSIVE');
   res.json({ ok: true, deletedCount, currentUserRemoved });
 });
 
@@ -4601,6 +4871,7 @@ app.delete('/api/users/:id', (req, res) => {
   db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
   logAudit(req, 'DELETE', 'Users', `Removed user #${id} (${target.email || ''})`);
+  checkpointDatabase('PASSIVE');
   res.json({ ok: true });
 });
 
@@ -4624,6 +4895,24 @@ app.post('/api/employees', (req, res) => {
   const tid = getTenantId(req);
   const b = req.body || {};
   const now = new Date().toISOString();
+  const cleanEmail = String(b.email || '').trim().toLowerCase();
+  const loginPassword = String(b.login_password || '');
+  const fullName = String(b.full_name || '').trim();
+  const department = String(b.department || 'Operations').trim() || 'Operations';
+  const jobTitle = String(b.job_title || 'Staff').trim() || 'Staff';
+
+  if (loginPassword) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      res.status(400).json({ error: 'A valid Email Address is required to save a Portal Login Password for this employee.' });
+      return;
+    }
+    const pwErr = validatePasswordStrength(loginPassword);
+    if (pwErr) {
+      res.status(400).json({ error: `Portal Login Password error: ${pwErr}` });
+      return;
+    }
+  }
+
   let empId =
     String(b.employee_id || '').trim() ||
     (tid === 1 ? `SS-EMP-${Math.floor(100 + Math.random() * 899)}` : `SS-T${tid}-EMP-${Math.floor(100 + Math.random() * 899)}`);
@@ -4631,52 +4920,83 @@ app.post('/api/employees', (req, res) => {
   if (existsEmp) {
     empId = `${empId}-T${tid}-${Math.floor(10 + Math.random() * 89)}`;
   }
-  const info = db
-    .prepare(
-      `
-    INSERT INTO employees (
-      tenant_id, employee_id, full_name, gender, dob, phone, email, address, national_id,
-      emergency_contact, emergency_contact_phone, department, job_title, employment_type,
-      start_date, contract_expiry, basic_salary, bank_account, education, experience,
-      photo_data, education_doc_name, education_doc_data, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)
-  `
-    )
-    .run(
-      tid,
-      empId,
-      b.full_name,
-      b.gender || 'Male',
-      b.dob || '',
-      b.phone || '',
-      b.email || '',
-      b.address || '',
-      b.national_id || '',
-      b.emergency_contact || '',
-      b.emergency_contact_phone || '',
-      b.department || 'Operations',
-      b.job_title || 'Staff',
-      b.employment_type || 'Permanent',
-      b.start_date || now.slice(0, 10),
-      b.contract_expiry || '',
-      Number(b.basic_salary) || 0,
-      b.bank_account || '',
-      b.education || '',
-      b.experience || '',
-      b.photo_data || '',
-      b.education_doc_name || '',
-      b.education_doc_data || '',
-      now
-    );
-  const created = db.prepare('SELECT * FROM employees WHERE id = ?').get(info.lastInsertRowid);
-  logAudit(req, 'CREATE', 'HR', `Registered employee ${b.full_name} (${empId})`, tid);
+
+  const created = db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT INTO employees (
+          tenant_id, employee_id, full_name, gender, dob, phone, email, address, national_id,
+          emergency_contact, emergency_contact_phone, department, job_title, employment_type,
+          start_date, contract_expiry, basic_salary, bank_account, education, experience,
+          photo_data, education_doc_name, education_doc_data, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?)`
+      )
+      .run(
+        tid,
+        empId,
+        fullName,
+        b.gender || 'Male',
+        b.dob || '',
+        b.phone || '',
+        cleanEmail,
+        b.address || '',
+        b.national_id || '',
+        b.emergency_contact || '',
+        b.emergency_contact_phone || '',
+        department,
+        jobTitle,
+        b.employment_type || 'Permanent',
+        b.start_date || now.slice(0, 10),
+        b.contract_expiry || '',
+        Number(b.basic_salary) || 0,
+        b.bank_account || '',
+        b.education || '',
+        b.experience || '',
+        b.photo_data || '',
+        b.education_doc_name || '',
+        b.education_doc_data || '',
+        now
+      );
+
+    if (loginPassword && cleanEmail) {
+      const actorRole = getActorRole(req);
+      const requestedRole =
+        USER_ADMIN_ROLES.has(actorRole) && typeof b.login_role === 'string' && b.login_role.trim()
+          ? b.login_role.trim()
+          : 'Employee';
+      const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(cleanEmail) as
+        | { id: number }
+        | undefined;
+      if (existingUser) {
+        db.prepare(
+          'UPDATE users SET employee_code = ?, full_name = ?, department = ?, job_title = ?, password = ?, password_changed_at = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?'
+        ).run(empId, fullName, department, jobTitle, hashPassword(loginPassword), now, existingUser.id);
+      } else {
+        db.prepare(
+          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, password_changed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+        ).run(tid, empId, fullName, cleanEmail, hashPassword(loginPassword), department, jobTitle, requestedRole, now, now);
+      }
+    }
+
+    return db.prepare('SELECT * FROM employees WHERE id = ?').get(info.lastInsertRowid);
+  })();
+
+  checkpointDatabase('PASSIVE');
+  logAudit(
+    req,
+    'CREATE',
+    'HR',
+    `Registered employee ${fullName} (${empId})${loginPassword ? ' with portal login credentials' : ''}`,
+    tid
+  );
   void dispatchNotification(tid, {
     event_type: 'EMPLOYEE_CREATED',
-    title: `New Staff Registered: ${b.full_name}`,
-    message: `${b.full_name} (${empId}) joined ${b.department || 'Operations'} as ${b.job_title || 'Staff'}.`,
+    title: `New Staff Registered: ${fullName}`,
+    message: `${fullName} (${empId}) joined ${department} as ${jobTitle}.`,
     severity: 'info',
     module: 'hr',
-    recipientEmail: b.email ? String(b.email).trim() : undefined,
+    recipientEmail: cleanEmail || undefined,
   });
   res.status(201).json(created);
 });
@@ -4696,6 +5016,23 @@ app.put('/api/employees/:id', (req, res) => {
 
   const nextFullName = b.full_name !== undefined ? String(b.full_name) : String(existing.full_name || '');
   const nextDept = b.department !== undefined ? String(b.department || 'Operations') : String(existing.department || 'Operations');
+  const nextJobTitle = b.job_title !== undefined ? String(b.job_title || 'Staff') : String(existing.job_title || 'Staff');
+  const nextEmail =
+    b.email !== undefined ? String(b.email || '').trim().toLowerCase() : String(existing.email || '').trim().toLowerCase();
+  const loginPassword = typeof b.login_password === 'string' ? b.login_password : '';
+
+  if (loginPassword) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      res.status(400).json({ error: 'A valid Email Address is required to set a Portal Login Password.' });
+      return;
+    }
+    const pwErr = validatePasswordStrength(loginPassword);
+    if (pwErr) {
+      res.status(400).json({ error: `Portal Login Password error: ${pwErr}` });
+      return;
+    }
+  }
+
   const nextPhotoData =
     b.clear_photo === true
       ? ''
@@ -4715,6 +5052,8 @@ app.put('/api/employees/:id', (req, res) => {
         ? b.education_doc_data
         : String(existing.education_doc_data || '');
 
+  const now = new Date().toISOString();
+
   const tx = db.transaction(() => {
     db.prepare(
       `
@@ -4730,15 +5069,15 @@ app.put('/api/employees/:id', (req, res) => {
       b.gender ?? existing.gender ?? 'Male',
       b.dob ?? existing.dob ?? '',
       b.phone ?? existing.phone ?? '',
-      b.email ?? existing.email ?? '',
+      nextEmail,
       b.address ?? existing.address ?? '',
       b.national_id ?? existing.national_id ?? '',
       b.emergency_contact ?? existing.emergency_contact ?? '',
       b.emergency_contact_phone ?? existing.emergency_contact_phone ?? '',
       nextDept,
-      b.job_title ?? existing.job_title ?? 'Staff',
+      nextJobTitle,
       b.employment_type ?? existing.employment_type ?? 'Permanent',
-      b.start_date ?? existing.start_date ?? new Date().toISOString().slice(0, 10),
+      b.start_date ?? existing.start_date ?? now.slice(0, 10),
       b.contract_expiry ?? existing.contract_expiry ?? '',
       b.basic_salary !== undefined ? Number(b.basic_salary) || 0 : Number(existing.basic_salary || 0),
       b.bank_account ?? existing.bank_account ?? '',
@@ -4761,6 +5100,24 @@ app.put('/api/employees/:id', (req, res) => {
       db.prepare('UPDATE assets_uniforms SET employee_name = ? WHERE tenant_id = ? AND employee_id = ?').run(nextFullName, tid, code);
       db.prepare('UPDATE company_form_submissions SET employee_name = ?, department_name = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, tid, code);
       db.prepare('UPDATE departments SET manager_name = ? WHERE tenant_id = ? AND manager_employee_id = ?').run(nextFullName, tid, code);
+      db.prepare('UPDATE users SET full_name = ?, department = ?, job_title = ? WHERE tenant_id = ? AND employee_code = ?').run(nextFullName, nextDept, nextJobTitle, tid, code);
+    }
+
+    if (loginPassword && nextEmail) {
+      const existingUser = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(nextEmail) as
+        | { id: number }
+        | undefined;
+      const empCode = String(existing.employee_id || allocateNextUserEmployeeCode());
+      if (existingUser) {
+        db.prepare(
+          'UPDATE users SET employee_code = ?, full_name = ?, department = ?, job_title = ?, password = ?, password_changed_at = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?'
+        ).run(empCode, nextFullName, nextDept, nextJobTitle, hashPassword(loginPassword), now, existingUser.id);
+      } else {
+        db.prepare(
+          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, password_changed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Employee', 'Active', ?, ?)`
+        ).run(tid, empCode, nextFullName, nextEmail, hashPassword(loginPassword), nextDept, nextJobTitle, now, now);
+      }
     }
   });
   tx();
@@ -4773,6 +5130,7 @@ app.put('/api/employees/:id', (req, res) => {
 app.delete('/api/employees/:id', (req, res) => {
   const tid = getTenantId(req);
   db.prepare('DELETE FROM employees WHERE id = ? AND tenant_id = ?').run(Number(req.params.id), tid);
+  checkpointDatabase('PASSIVE');
   logAudit(req, 'DELETE', 'HR', `Deleted employee #${req.params.id}`, tid);
   res.json({ ok: true });
 });
@@ -16341,8 +16699,29 @@ async function startServer() {
 
   if (!IS_PROD) {
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+      plugins: [
+        {
+          name: 'disable-vite-hmr-client-ws',
+          enforce: 'post',
+          transform(code, id) {
+            if (
+              id.replace(/\\/g, '/').includes('/vite/dist/client/client.mjs') &&
+              code.includes('transport.connect(createHMRHandler(handleMessage));')
+            ) {
+              return {
+                code: code.replace(
+                  'transport.connect(createHMRHandler(handleMessage));',
+                  '/* Vite HMR WebSocket disabled when hmr: false */'
+                ),
+                map: null,
+              };
+            }
+            return null;
+          },
+        },
+      ],
     });
     app.use(vite.middlewares);
   } else {
