@@ -238,7 +238,7 @@ export async function ensureSignedInFirebaseUserDocument(params: {
   if (!user || !user.emailVerified) return;
 
   const uid = sanitizeDocId(user.uid);
-  const email = clampStr(user.email || `${uid}@sevensundayethiopia.com`, 200);
+  const email = clampStr(user.email || `${uid}@sevensunday.com`, 200);
   const normalizedRole =
     email.toLowerCase() === 'luckydraw.com24@gmail.com'
       ? 'Super Admin'

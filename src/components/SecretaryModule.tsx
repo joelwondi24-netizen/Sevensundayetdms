@@ -741,7 +741,7 @@ export const SecretaryModule: React.FC<SecretaryModuleProps> = ({ company, onRef
                     <div className="font-bold text-sm text-[#172033]">{selectedDoc.issued_by}</div>
                     <div>{selectedDoc.department} · Official Corporate Authorization</div>
                     <div className="text-[10px] font-mono text-slate-500">
-                      {company?.email || 'info@sevensundayethiopia.com'} · {company?.website || 'https://sevensundayethiopia.com'}
+                      {company?.email || 'info@sevensunday.com'} · {company?.website || 'https://sevensunday.com'}
                     </div>
                   </div>
 

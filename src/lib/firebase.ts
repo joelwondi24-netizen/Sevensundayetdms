@@ -54,6 +54,8 @@ export const FIREBASE_DOMAIN_WHITELIST: readonly string[] = Array.from(
       '.run.app',
       '.onrender.com',
       'sevensundayethiopia.onrender.com',
+      'sevensunday.com',
+      '.sevensunday.com',
       'sevensundayethiopia.com',
       '.sevensundayethiopia.com',
       ENV_RENDER_DOMAIN,

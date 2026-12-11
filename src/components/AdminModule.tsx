@@ -345,8 +345,8 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       secondary_slogan: 'Together for a Stronger and Better Tomorrow',
       address: 'Bole Sub-City, Addis Ababa, Ethiopia',
       phone: '+251 11 000 0000',
-      email: 'info@sevensundayethiopia.com',
-      website: 'https://sevensundayethiopia.com',
+      email: 'info@sevensunday.com',
+      website: 'https://sevensunday.com',
       tin_number: '',
       default_currency: 'ETB',
       calendar_mode: 'Gregorian',
@@ -356,11 +356,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       logo_data: '',
       stamp_data: '',
       signature_data: '',
-      smtp_host: 'smtp.sevensundayethiopia.com',
+      smtp_host: 'smtp.sevensunday.com',
       smtp_port: 587,
-      smtp_user: 'noreply@sevensundayethiopia.com',
+      smtp_user: 'noreply@sevensunday.com',
       smtp_pass: '',
-      smtp_from: 'Seven Sunday Ethiopia <noreply@sevensundayethiopia.com>',
+      smtp_from: 'Seven Sunday Ethiopia <noreply@sevensunday.com>',
       smtp_secure: 0,
       rbac_matrix: '{}',
       platform_config: JSON.stringify(DEFAULT_PLATFORM_CONFIG),
@@ -398,7 +398,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
     secondary_slogan: 'Together for a Stronger and Better Tomorrow',
     address: 'Addis Ababa, Ethiopia',
     phone: '+251 11 000 0000',
-    email: 'workspace@sevensundayethiopia.com',
+    email: 'workspace@sevensunday.com',
     default_currency: 'ETB' as TenantRecord['default_currency'],
     calendar_mode: 'Gregorian' as 'Gregorian' | 'Ethiopian',
     default_language: 'en' as AppLang,
@@ -2499,7 +2499,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
               <input
                 type="email"
                 required
-                placeholder="user@sevensundayethiopia.com"
+                placeholder="user@sevensunday.com"
                 value={userForm.email}
                 onChange={(e) => setUserForm({ ...userForm, email: e.target.value })}
                 className="px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
@@ -3293,7 +3293,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
                 </label>
                 <input
                   type="email"
-                  placeholder="optional@sevensundayethiopia.com"
+                  placeholder="optional@sevensunday.com"
                   value={newCompanyDeviceForm.assigned_to_email}
                   onChange={(e) =>
                     setNewCompanyDeviceForm({ ...newCompanyDeviceForm, assigned_to_email: e.target.value })

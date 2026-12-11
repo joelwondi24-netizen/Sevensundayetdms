@@ -584,7 +584,7 @@ export const SalaryModule: React.FC<SalaryModuleProps> = ({
                     </label>
                     <input
                       type="email"
-                      placeholder="user@sevensundayethiopia.com"
+                      placeholder="user@sevensunday.com"
                       value={form.email}
                       onChange={(e) => setForm({ ...form, email: e.target.value })}
                       className="w-full px-3 py-2 text-sm bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"

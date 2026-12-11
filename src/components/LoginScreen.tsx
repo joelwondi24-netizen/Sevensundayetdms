@@ -918,7 +918,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <input
                     type="email"
                     required
-                    placeholder="user@sevensundayethiopia.com"
+                    placeholder="user@sevensunday.com"
                     value={resetEmail}
                     onChange={(e) => setResetEmail(e.target.value)}
                     className="w-full px-3.5 py-2.5 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
@@ -1026,13 +1026,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   </div>
                 )}
                 <div>
-                  <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
-                    {t('auth.email', 'Corporate Email')}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300">
+                      {t('auth.email', 'Corporate Email')}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const local = (email.split('@')[0] || 'user').trim().toLowerCase().replace(/\s+/g, '.');
+                        setEmail(`${local}@sevensunday.com`);
+                        if (unregisteredOffer) setUnregisteredOffer(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#087CEB] hover:underline"
+                    >
+                      Use @sevensunday.com
+                    </button>
+                  </div>
                   <input
                     type="email"
                     required
-                    placeholder="user@sevensundayethiopia.com"
+                    placeholder="user@sevensunday.com"
                     value={email}
                     onChange={(e) => {
                       setEmail(e.target.value);
@@ -1121,13 +1134,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
-                    {t('auth.email', 'Corporate Email')} *
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300">
+                      {t('auth.email', 'Corporate Email')} *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fallbackName = regFullName.trim().toLowerCase().replace(/\s+/g, '.');
+                        const local = (regEmail.split('@')[0] || fallbackName || 'user').trim().toLowerCase().replace(/\s+/g, '.');
+                        setRegEmail(`${local}@sevensunday.com`);
+                      }}
+                      className="text-[11px] font-semibold text-[#087CEB] hover:underline"
+                    >
+                      Use @sevensunday.com
+                    </button>
+                  </div>
                   <input
                     type="email"
                     required
-                    placeholder="user@sevensundayethiopia.com"
+                    placeholder="user@sevensunday.com"
                     value={regEmail}
                     onChange={(e) => setRegEmail(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
