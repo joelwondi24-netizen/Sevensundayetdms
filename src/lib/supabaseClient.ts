@@ -28,6 +28,12 @@ export const SUPABASE_STORAGE_BUCKET = (
   import.meta.env.VITE_SUPABASE_STORAGE_BUCKET || 'app-files'
 ).trim();
 
+export const SUPABASE_OAUTH_CALLBACK_URL = SUPABASE_URL ? `${SUPABASE_URL}/auth/v1/callback` : '';
+
+export const GOOGLE_OAUTH_CLIENT_ID = (
+  import.meta.env.VITE_GOOGLE_CLIENT_ID || ''
+).trim();
+
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -38,6 +44,40 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     flowType: 'pkce',
   },
 });
+
+export interface SupabaseAuthProviderSettings {
+  reachable: boolean;
+  emailEnabled: boolean;
+  googleEnabled: boolean;
+}
+
+/**
+ * Checks live Supabase Auth provider settings (`GET /auth/v1/settings`) so we never
+ * redirect the browser to a broken `/auth/v1/authorize` error JSON page when Google is disabled.
+ */
+export async function getSupabaseAuthSettings(): Promise<SupabaseAuthProviderSettings> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return { reachable: false, emailEnabled: false, googleEnabled: false };
+  }
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/settings`, {
+      headers: { apikey: SUPABASE_ANON_KEY },
+    });
+    if (!res.ok) {
+      return { reachable: false, emailEnabled: false, googleEnabled: false };
+    }
+    const json = (await res.json()) as {
+      external?: { email?: boolean; google?: boolean };
+    };
+    return {
+      reachable: true,
+      emailEnabled: Boolean(json?.external?.email),
+      googleEnabled: Boolean(json?.external?.google),
+    };
+  } catch {
+    return { reachable: false, emailEnabled: false, googleEnabled: false };
+  }
+}
 
 export interface SignUpWithEmailParams {
   email: string;
@@ -111,19 +151,72 @@ export async function resetPasswordWithSupabase(email: string) {
 
 /**
  * Initiates Google OAuth login through Supabase Auth (`Continue with Google`).
+ * Verifies that Google provider is enabled in Supabase first and handles iframe framing safely.
  */
-export async function signInWithGoogle(redirectTo?: string) {
+export async function signInWithGoogle(redirectTo?: string): Promise<{
+  data: { provider: 'google'; url: string | null };
+  error: Error | null;
+  requiresTopWindow?: boolean;
+  providerDisabled?: boolean;
+}> {
+  const settings = await getSupabaseAuthSettings();
+  if (settings.reachable && !settings.googleEnabled) {
+    return {
+      data: { provider: 'google', url: null },
+      error: new Error(
+        'Google OAuth is not enabled in your Supabase project yet. Add your Google Client ID & Client Secret in Supabase Dashboard -> Authentication -> Sign In / Providers -> Google.'
+      ),
+      providerDisabled: true,
+    };
+  }
+
   const targetUrl =
     redirectTo || (typeof window !== 'undefined' ? window.location.origin : undefined);
-  return supabase.auth.signInWithOAuth({
+  const isIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
       redirectTo: targetUrl,
+      skipBrowserRedirect: isIframe,
       queryParams: {
         access_type: 'offline',
         prompt: 'consent',
       },
     },
+  });
+
+  if (error) {
+    return {
+      data: { provider: 'google', url: null },
+      error: new Error(error.message),
+      providerDisabled: /provider is not enabled|unsupported provider/i.test(error.message),
+    };
+  }
+
+  return {
+    data: { provider: 'google', url: data?.url || null },
+    error: null,
+    requiresTopWindow: isIframe && Boolean(data?.url),
+  };
+}
+
+/**
+ * Bridges a verified Google OAuth ID Token directly into Supabase Auth (`signInWithIdToken`).
+ */
+export async function signInWithGoogleIdToken(idToken: string, nonce?: string) {
+  return supabase.auth.signInWithIdToken({
+    provider: 'google',
+    token: idToken,
+    ...(nonce ? { nonce } : {}),
   });
 }
 

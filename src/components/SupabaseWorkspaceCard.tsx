@@ -1,15 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Database,
   Download,
   ExternalLink,
   FolderLock,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { SUPABASE_STORAGE_BUCKET, SUPABASE_URL, getCurrentSupabaseUser } from '../lib/supabaseClient.js';
+import {
+  SUPABASE_OAUTH_CALLBACK_URL,
+  SUPABASE_STORAGE_BUCKET,
+  SUPABASE_URL,
+  getCurrentSupabaseUser,
+  getSupabaseAuthSettings,
+  type SupabaseAuthProviderSettings,
+} from '../lib/supabaseClient.js';
 import {
   deleteFileFromSupabaseBucket,
   listUserFilesFromSupabase,
@@ -37,6 +46,8 @@ export const SupabaseWorkspaceCard: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<SupabaseFileCategory>('attachments');
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [authSettings, setAuthSettings] = useState<SupabaseAuthProviderSettings | null>(null);
+  const [copiedCallback, setCopiedCallback] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -44,8 +55,13 @@ export const SupabaseWorkspaceCard: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const [user, sbStats] = await Promise.all([getCurrentSupabaseUser(), fetchSupabaseDashboardStats()]);
+      const [user, sbStats, sbAuthSettings] = await Promise.all([
+        getCurrentSupabaseUser(),
+        fetchSupabaseDashboardStats(),
+        getSupabaseAuthSettings(),
+      ]);
       setStats(sbStats);
+      setAuthSettings(sbAuthSettings);
       if (user) {
         const list = await listUserFilesFromSupabase();
         setFiles(list);
@@ -130,6 +146,45 @@ export const SupabaseWorkspaceCard: React.FC = () => {
         <div className="px-3.5 py-2.5 text-xs font-medium text-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 rounded-lg flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{notice}</span>
+        </div>
+      )}
+
+      {authSettings && (
+        <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-[#172033] dark:text-white">
+              <ShieldCheck className={`w-4 h-4 ${authSettings.googleEnabled ? 'text-emerald-600' : 'text-amber-600'}`} />
+              <span>
+                Supabase Google OAuth:{' '}
+                <span className={authSettings.googleEnabled ? 'text-emerald-600' : 'text-amber-600'}>
+                  {authSettings.googleEnabled ? 'Enabled' : 'Disabled in Supabase Dashboard'}
+                </span>
+              </span>
+            </div>
+            {SUPABASE_OAUTH_CALLBACK_URL && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(SUPABASE_OAUTH_CALLBACK_URL).then(() => {
+                    setCopiedCallback(true);
+                    setTimeout(() => setCopiedCallback(false), 2000);
+                  });
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#087CEB] bg-[#EAF4FF] hover:bg-[#DBEAFE] rounded-md"
+              >
+                <Copy className="w-3 h-3" />
+                {copiedCallback ? 'Copied Callback URL' : 'Copy Callback URL'}
+              </button>
+            )}
+          </div>
+          {!authSettings.googleEnabled && (
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              Add your Google OAuth <strong>Client ID</strong> and <strong>Client Secret</strong> under{' '}
+              <strong>Supabase Dashboard → Authentication → Sign In / Providers → Google</strong>, and add{' '}
+              <span className="font-mono font-semibold">{SUPABASE_OAUTH_CALLBACK_URL}</span> as an Authorized
+              Redirect URI in Google Cloud Console.
+            </p>
+          )}
         </div>
       )}
 

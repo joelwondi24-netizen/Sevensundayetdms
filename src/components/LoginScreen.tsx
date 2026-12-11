@@ -20,10 +20,13 @@ import {
   signInWithCorporateGooglePopup,
 } from '../lib/firebase';
 import {
+  SUPABASE_OAUTH_CALLBACK_URL,
+  getSupabaseAuthSettings,
   resendConfirmationEmail,
   resetPasswordWithSupabase,
   signInWithEmail,
   signInWithGoogle,
+  signInWithGoogleIdToken,
   signUpWithEmail,
 } from '../lib/supabaseClient.js';
 import type {
@@ -123,9 +126,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
   const [resendingConfirmation, setResendingConfirmation] = useState(false);
 
-  // Corporate Google Sign-In inline prompt
+  // Corporate Google Sign-In inline prompt & Supabase OAuth top-window state
   const [googlePromptOpen, setGooglePromptOpen] = useState(false);
   const [googleIdToken, setGoogleIdToken] = useState('');
+  const [supabaseGoogleEnabled, setSupabaseGoogleEnabled] = useState<boolean | null>(null);
+  const [supabaseGoogleOAuthUrl, setSupabaseGoogleOAuthUrl] = useState<string | null>(null);
 
   // MFA challenge state
   const [mfaChallengeToken, setMfaChallengeToken] = useState<string | null>(null);
@@ -152,6 +157,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    // Capture OAuth redirect errors returned in query string or URL hash cleanly
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const oauthErr =
+        searchParams.get('error_description') ||
+        hashParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error');
+      if (oauthErr) {
+        setError(decodeURIComponent(oauthErr.replace(/\+/g, ' ')));
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+
+    void getSupabaseAuthSettings().then((s) => {
+      if (s.reachable) setSupabaseGoogleEnabled(s.googleEnabled);
+    });
+
     api
       .get<{
         hasUsers: boolean;
@@ -352,15 +378,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    setSupabaseGoogleOAuthUrl(null);
     try {
-      const { error: oauthErr } = await signInWithGoogle(window.location.origin);
-      if (oauthErr) {
-        // If Google provider is not yet turned on in Supabase Dashboard, try Firebase Google popup cleanly
-        if (/provider is not enabled|unsupported provider/i.test(oauthErr.message) && bootstrap.firebaseConfigured !== false) {
+      const oauthRes = await signInWithGoogle(window.location.origin);
+      if (oauthRes.providerDisabled) {
+        setSupabaseGoogleEnabled(false);
+        if (bootstrap.firebaseConfigured !== false) {
           await handleFirebaseGooglePopup();
           return;
         }
-        throw oauthErr;
+        throw new Error(
+          `Enable Google OAuth in Supabase Dashboard -> Authentication -> Providers -> Google (Callback URL: ${SUPABASE_OAUTH_CALLBACK_URL}).`
+        );
+      }
+      if (oauthRes.error) {
+        throw oauthRes.error;
+      }
+      setSupabaseGoogleEnabled(true);
+      if (oauthRes.requiresTopWindow && oauthRes.data.url) {
+        setSupabaseGoogleOAuthUrl(oauthRes.data.url);
+        setInfoMsg('Preview is embedded in a frame. Click "Open Google Sign-In Window" below to complete Supabase Google OAuth.');
+        return;
       }
       setInfoMsg('Redirecting to Google sign-in...');
     } catch (err) {
@@ -376,6 +414,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setInfoMsg(null);
     try {
       const popupResult = await signInWithCorporateGooglePopup();
+      // If Supabase Google OAuth is enabled, mirror the Google ID Token into Supabase Auth too
+      if (popupResult.googleOAuthIdToken && supabaseGoogleEnabled) {
+        await signInWithGoogleIdToken(popupResult.googleOAuthIdToken).catch(() => null);
+      }
       const authRes = await api.post<AuthSessionResponse>('/api/auth/google', {
         firebase_id_token: popupResult.firebaseIdToken,
         id_token: popupResult.googleOAuthIdToken || undefined,
@@ -387,10 +429,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (code === 'auth/unauthorized-domain') {
         const domainStatus = getFirebaseAuthorizedOriginStatus();
         setError(
-          `Domain "${domainStatus.currentOriginHost || 'current origin'}" is not authorized in Firebase Console. Add it under Firebase Console → Authentication → Settings → Authorized domains.`
+          `Supabase Google OAuth is not enabled yet (add Client ID & Client Secret in Supabase -> Authentication -> Providers -> Google with Callback URL ${SUPABASE_OAUTH_CALLBACK_URL}), and domain "${domainStatus.currentOriginHost || 'current origin'}" is not authorized in Firebase Console.`
         );
       } else if (code === 'auth/popup-blocked') {
-        setInfoMsg('Popup was blocked by your browser. Paste a verified Google OAuth token below or allow popups.');
+        setInfoMsg('Popup was blocked by your browser. Allow popups or paste a verified Google OAuth token below.');
         setGooglePromptOpen(true);
       } else if (code === 'auth/popup-closed-by-user') {
         setInfoMsg('Google Sign-In window closed before completion.');
@@ -696,6 +738,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   {loading ? 'Verifying with Google...' : 'Verify Token & Sign In'}
                 </button>
               </form>
+            )}
+
+            {supabaseGoogleOAuthUrl && (
+              <a
+                href={supabaseGoogleOAuthUrl}
+                target="_top"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg transition-colors"
+              >
+                Open Google Sign-In Window
+              </a>
             )}
 
             {bootstrap.hasBiometrics && (

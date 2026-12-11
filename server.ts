@@ -3201,7 +3201,11 @@ app.get('/api/auth/bootstrap-status', (_req, res) => {
     hasUsers: userCount > 0,
     userCount,
     hasBiometrics: biometricCount > 0,
-    googleConfigured: Boolean(process.env.GOOGLE_CLIENT_ID || (firebaseCfg?.apiKey && firebaseCfg?.oAuthClientId)),
+    googleConfigured: Boolean(
+      process.env.GOOGLE_CLIENT_ID ||
+        process.env.VITE_GOOGLE_CLIENT_ID ||
+        (firebaseCfg?.apiKey && firebaseCfg?.oAuthClientId)
+    ),
     firebaseConfigured: Boolean(firebaseCfg?.apiKey && firebaseCfg?.projectId),
   });
 });
@@ -3859,7 +3863,14 @@ app.post('/api/auth/google', async (req, res) => {
   const firebaseIdToken = String(b.firebase_id_token || '').trim();
   const requestedTid = Number(b.tenant_id || req.headers['x-tenant-id'] || 1);
   const firebaseCfg = loadFirebaseAppletConfig();
-  const googleClientId = String(process.env.GOOGLE_CLIENT_ID || firebaseCfg?.oAuthClientId || '').trim();
+  const allowedClientIds = new Set(
+    [
+      String(process.env.GOOGLE_CLIENT_ID || '').trim(),
+      String(process.env.VITE_GOOGLE_CLIENT_ID || '').trim(),
+      String(firebaseCfg?.oAuthClientId || '').trim(),
+    ].filter(Boolean)
+  );
+  const googleClientId = Array.from(allowedClientIds)[0] || '';
   const firebaseApiKey = String(firebaseCfg?.apiKey || '').trim();
 
   if (!googleClientId && !firebaseApiKey) {
@@ -3901,7 +3912,7 @@ app.post('/api/auth/google', async (req, res) => {
         { signal: AbortSignal.timeout(8000) }
       );
       const info = (await tokenRes.json()) as { aud?: string; email?: string; email_verified?: string };
-      if (!tokenRes.ok || !googleClientId || info.aud !== googleClientId || info.email_verified !== 'true' || !info.email) {
+      if (!tokenRes.ok || !info.aud || !allowedClientIds.has(info.aud) || info.email_verified !== 'true' || !info.email) {
         res.status(401).json({ error: 'Google ID token verification failed or email is unverified.' });
         return;
       }
@@ -4039,13 +4050,15 @@ app.post('/api/auth/supabase', async (req, res) => {
       email_confirmed_at?: string | null;
       confirmed_at?: string | null;
       user_metadata?: Record<string, unknown>;
-      app_metadata?: { provider?: string };
+      app_metadata?: { provider?: string; providers?: string[] };
     };
     if (!sbRes.ok || !sbUser?.id || !sbUser?.email) {
       res.status(401).json({ error: 'Supabase token verification failed.' });
       return;
     }
-    const isGoogle = sbUser.app_metadata?.provider === 'google';
+    const isGoogle =
+      sbUser.app_metadata?.provider === 'google' ||
+      (Array.isArray(sbUser.app_metadata?.providers) && sbUser.app_metadata.providers.includes('google'));
     if (!sbUser.email_confirmed_at && !sbUser.confirmed_at && !isGoogle) {
       res.status(403).json({
         code: 'EMAIL_NOT_CONFIRMED',
