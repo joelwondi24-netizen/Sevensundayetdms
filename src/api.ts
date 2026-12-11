@@ -1,5 +1,6 @@
 import { cacheGetResponse, enqueueMutation, getCachedResponse } from './offline/syncEngine';
 import { enqueueAndSyncCloudOp, mapApiMutationToCloudOp } from './lib/firebaseSync';
+import { syncApiMutationToSupabase } from './lib/supabaseData';
 
 const TENANT_STORAGE_KEY = 'seven_sunday_active_tenant_id';
 const DEVICE_UID_STORAGE_KEY = 'seven_sunday_company_device_uid';
@@ -211,6 +212,12 @@ async function request<T>(
         if (cloudOp) {
           void enqueueAndSyncCloudOp(cloudOp);
         }
+        void syncApiMutationToSupabase(
+          method,
+          url,
+          body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined,
+          undefined
+        );
       }
       return {} as T;
     }
@@ -228,6 +235,12 @@ async function request<T>(
       if (cloudOp) {
         void enqueueAndSyncCloudOp(cloudOp);
       }
+      void syncApiMutationToSupabase(
+        method,
+        url,
+        body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined,
+        parsedData
+      );
     }
     return parsedData;
   } catch (err) {

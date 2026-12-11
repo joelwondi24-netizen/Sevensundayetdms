@@ -26,6 +26,7 @@ import { api, downloadFile, getApiActorHeaders, getApiTenantId } from '../api';
 import { FirebaseHealthDashboard } from './FirebaseHealthDashboard';
 import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
+import { SupabaseWorkspaceCard } from './SupabaseWorkspaceCard';
 import {
   clearOfflineCache,
   clearPendingQueue,
@@ -1390,6 +1391,9 @@ export const OperationsCenterModule: React.FC<OperationsCenterModuleProps> = ({
       {isGlobalAdmin && (
         <LocalDiskSyncCard onRestored={() => loadAll()} />
       )}
+
+      {/* Supabase Database Counts & Private Bucket (app-files) Manager */}
+      <SupabaseWorkspaceCard />
 
       {/* Firebase Cloud Firestore & Storage Health Diagnostics - Global Admins */}
       {isGlobalAdmin && (

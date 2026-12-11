@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { tryUploadFileToSupabaseBucket } from '../lib/supabaseStorage';
 import type {
   CompanySettings,
   EmployeeProfile,
@@ -956,6 +957,7 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                           if (f) {
                             const url = await fileToDataUrl(f);
                             setEmpForm((prev) => ({ ...prev, photo_data: url }));
+                            void tryUploadFileToSupabaseBucket(f, 'employees', 'employee_photo');
                           }
                           e.target.value = '';
                         }}
@@ -1126,6 +1128,7 @@ export const HrPayrollModule: React.FC<HrPayrollModuleProps> = ({
                             education_doc_name: f.name,
                             education_doc_data: url,
                           }));
+                          void tryUploadFileToSupabaseBucket(f, 'documents', 'employee_education');
                         }
                         e.target.value = '';
                       }}

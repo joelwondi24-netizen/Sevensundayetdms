@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Hash, Paperclip, Plus, Send, Trash2 } from 'lucide-react';
 import { api } from '../api';
+import { tryUploadFileToSupabaseBucket } from '../lib/supabaseStorage';
 import type { ChatChannel, ChatMessage, UserAccount } from '../types';
 import type { WsEventPayload } from '../hooks/useRealtimeWS';
 
@@ -339,7 +340,10 @@ export const ChatModule: React.FC<ChatModuleProps> = ({
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) setAttachmentName(f.name);
+                      if (f) {
+                        setAttachmentName(f.name);
+                        void tryUploadFileToSupabaseBucket(f, 'chat', 'chat_attachment');
+                      }
                       e.target.value = '';
                     }}
                   />

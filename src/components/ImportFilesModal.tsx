@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { tryUploadDataUrlToSupabaseBucket } from '../lib/supabaseStorage';
 import type { CompanyDocument, CompanySettings, ImportedFileRecord, ModuleKey } from '../types';
 import { SendToApproveButton } from './SendToApproveButton';
 import { ShareButton } from './ShareButton';
@@ -349,6 +350,16 @@ export const ImportFilesModal: React.FC<ImportFilesModalProps> = ({
           extracted_text: sf.extracted_text,
         })),
       });
+      await Promise.allSettled(
+        stagedFiles.map((sf) =>
+          tryUploadDataUrlToSupabaseBucket(
+            sf.file_data,
+            sf.file_name.replace(/\.[^.]+$/, ''),
+            sf.mime_type.startsWith('image/') ? 'attachments' : 'documents',
+            targetModule || 'vault'
+          )
+        )
+      );
       setStagedFiles([]);
       setNotes('');
       await loadVault();
@@ -356,7 +367,7 @@ export const ImportFilesModal: React.FC<ImportFilesModalProps> = ({
         res.createdDocs && res.createdDocs.length > 0
           ? ` and created ${res.createdDocs.length} editable A4 document(s) in Secretary`
           : '';
-      setNotice(`Imported ${res.importedCount} file(s) into SQLite Vault${docMsg}.`);
+      setNotice(`Imported ${res.importedCount} file(s) into SQLite Vault & Supabase Storage${docMsg}.`);
       onImported?.({ kind: 'files', count: res.importedCount });
       setActiveTab('vault');
     } catch (err) {

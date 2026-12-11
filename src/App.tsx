@@ -68,6 +68,12 @@ import { LanguageSwitcher, WorkspaceTranslationBar, useI18n } from './i18n/I18nP
 import { getPendingQueue, setOfflineSyncKey, syncQueuedMutations } from './offline/syncEngine';
 import { signOutFirebase, subscribeFirebaseAuth, testConnection } from './lib/firebase';
 import { ensureSignedInFirebaseUserDocument, flushCloudSyncQueue } from './lib/firebaseSync';
+import {
+  getCurrentSupabaseUser,
+  getSupabaseSession,
+  signOutSupabase,
+  subscribeSupabaseAuth,
+} from './lib/supabaseClient.js';
 import type {
   AuthSessionResponse,
   CompanyDeviceSecurityStatus,
@@ -333,6 +339,7 @@ const LANG_KEY = 'seven_sunday_lang';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authMethod, setAuthMethod] = useState<string>('password');
   const [encryptedSyncKey, setEncryptedSyncKey] = useState<string | null>(null);
 
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
@@ -533,6 +540,52 @@ export default function App() {
     refreshCompanyDeviceStatus();
     refreshQueueCount();
     void testConnection();
+
+    // Protect private routes & restore active Supabase session (Google OAuth / confirmed email link)
+    let cancelled = false;
+    const syncSupabaseWorkspaceSession = async () => {
+      try {
+        const [sbUser, sbSession] = await Promise.all([getCurrentSupabaseUser(), getSupabaseSession()]);
+        if (cancelled) return;
+        if (sbUser && sbSession?.access_token && !currentUser) {
+          const authRes = await api.post<AuthSessionResponse>('/api/auth/supabase', {
+            access_token: sbSession.access_token,
+            tenant_id: activeTenantId,
+          });
+          if (!cancelled && authRes?.user && authRes?.token) {
+            setAuthMethod(authRes.auth_method || 'supabase');
+            setAuthToken(authRes.token);
+            setOfflineSyncKey(authRes.encrypted_sync_key || null);
+            setEncryptedSyncKey(authRes.encrypted_sync_key || null);
+            setApiActor(authRes.user.full_name, authRes.user.role);
+            setCurrentUser(authRes.user);
+            void refreshCompanyDeviceStatus();
+          }
+        } else if (!sbUser && currentUser && authMethod === 'supabase' && navigator.onLine) {
+          setAuthToken(null);
+          setOfflineSyncKey(null);
+          setEncryptedSyncKey(null);
+          setCurrentUser(null);
+        }
+      } catch {
+        // ignore transient offline/bridge errors
+      }
+    };
+    void syncSupabaseWorkspaceSession();
+
+    const unsubSupabaseAuth = subscribeSupabaseAuth((event, session) => {
+      if (event === 'SIGNED_OUT' && authMethod === 'supabase') {
+        setAuthToken(null);
+        setOfflineSyncKey(null);
+        setEncryptedSyncKey(null);
+        setCurrentUser(null);
+        return;
+      }
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.access_token && !currentUser) {
+        void syncSupabaseWorkspaceSession();
+      }
+    });
+
     const unsubFirebaseAuth = subscribeFirebaseAuth((fbUser) => {
       if (fbUser && fbUser.emailVerified) {
         void ensureSignedInFirebaseUserDocument({
@@ -556,14 +609,16 @@ export default function App() {
     window.addEventListener('sevensunday:device-unverified', onSecurityChange);
     window.addEventListener('sevensunday:device-security-changed', onSecurityChange);
     return () => {
+      cancelled = true;
       cleanupPrint();
+      unsubSupabaseAuth();
       unsubFirebaseAuth();
       window.removeEventListener('sevensunday-sync-queue-updated', handler);
       window.removeEventListener('seven-sunday-sync-updated', handler);
       window.removeEventListener('sevensunday:device-unverified', onSecurityChange);
       window.removeEventListener('sevensunday:device-security-changed', onSecurityChange);
     };
-  }, [refreshCompanyAndSummary, refreshCompanyDeviceStatus, refreshQueueCount, currentUser?.role, activeTenantId]);
+  }, [refreshCompanyAndSummary, refreshCompanyDeviceStatus, refreshQueueCount, currentUser, authMethod, activeTenantId]);
 
   useEffect(() => {
     try {
@@ -682,6 +737,7 @@ export default function App() {
   const handleLogin = (auth: AuthSessionResponse) => {
     if (!auth.user || !auth.token) return;
     const user = auth.user;
+    setAuthMethod(auth.auth_method || 'password');
     setAuthToken(auth.token);
     setOfflineSyncKey(auth.encrypted_sync_key || null);
     setEncryptedSyncKey(auth.encrypted_sync_key || null);
@@ -703,7 +759,8 @@ export default function App() {
     } catch {
       // ignore network error on sign-out
     }
-    await signOutFirebase();
+    await Promise.all([signOutFirebase(), signOutSupabase()]);
+    setAuthMethod('password');
     setAuthToken(null);
     setOfflineSyncKey(null);
     setEncryptedSyncKey(null);

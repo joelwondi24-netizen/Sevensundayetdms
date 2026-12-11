@@ -2907,6 +2907,7 @@ const PUBLIC_API_EXEMPT = new Set([
   '/api/auth/login',
   '/api/auth/register',
   '/api/auth/google',
+  '/api/auth/supabase',
   '/api/auth/mfa/verify-login',
   '/api/auth/password-reset/request',
   '/api/auth/password-reset/confirm',
@@ -3981,6 +3982,159 @@ app.post('/api/auth/google', async (req, res) => {
     user: { ...safe, tenant_id: effectiveTid, last_login: now },
     token,
     auth_method: 'google',
+    encrypted_sync_key: encryptedSyncKey,
+  });
+});
+
+app.post('/api/auth/supabase', async (req, res) => {
+  const b = req.body || {};
+  const accessToken = String(b.access_token || '').trim();
+  const requestedTid = Number(b.tenant_id || req.headers['x-tenant-id'] || 1);
+  if (!accessToken) {
+    res.status(400).json({ error: 'Supabase access_token is required.' });
+    return;
+  }
+
+  const rawSupabaseUrl = String(process.env.SUPABASE_URL || 'https://yytrogtufgogzrxpwrxg.supabase.co')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+  const supabaseApiKey = String(
+    process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      'sb_publishable_hxzDEd17MFoBRy8F8w2cxg_UD4t0j2U'
+  ).trim();
+
+  // Enforce strict SSRF allowlist: HTTPS *.supabase.co origin only
+  let supabaseUserEndpoint = '';
+  try {
+    const parsedUrl = new URL(rawSupabaseUrl);
+    if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname.endsWith('.supabase.co')) {
+      res.status(500).json({ error: 'Invalid server SUPABASE_URL configuration.' });
+      return;
+    }
+    supabaseUserEndpoint = `${parsedUrl.origin}/auth/v1/user`;
+  } catch {
+    res.status(500).json({ error: 'Invalid server SUPABASE_URL configuration.' });
+    return;
+  }
+
+  let verifiedEmail = '';
+  let verifiedName = '';
+  let verifiedDept = 'Operations';
+  let verifiedTitle = 'Staff Member';
+
+  try {
+    const sbRes = await fetch(supabaseUserEndpoint, {
+      method: 'GET',
+      headers: {
+        apikey: supabaseApiKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const sbUser = (await sbRes.json()) as {
+      id?: string;
+      email?: string;
+      email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
+      user_metadata?: Record<string, unknown>;
+      app_metadata?: { provider?: string };
+    };
+    if (!sbRes.ok || !sbUser?.id || !sbUser?.email) {
+      res.status(401).json({ error: 'Supabase token verification failed.' });
+      return;
+    }
+    const isGoogle = sbUser.app_metadata?.provider === 'google';
+    if (!sbUser.email_confirmed_at && !sbUser.confirmed_at && !isGoogle) {
+      res.status(403).json({
+        code: 'EMAIL_NOT_CONFIRMED',
+        error: 'Please check your email and confirm your account before signing in.',
+      });
+      return;
+    }
+    verifiedEmail = sbUser.email.toLowerCase();
+    const meta = sbUser.user_metadata || {};
+    verifiedName = String(meta.full_name || meta.name || '').trim() || deriveDisplayNameFromEmail(verifiedEmail);
+    verifiedDept = String(meta.department || 'Operations').trim() || 'Operations';
+    verifiedTitle = String(meta.job_title || '').trim();
+  } catch {
+    res.status(502).json({ error: 'Unable to verify session with Supabase Auth service.' });
+    return;
+  }
+
+  let user = db.prepare('SELECT * FROM users WHERE lower(email) = lower(?)').get(verifiedEmail) as
+    | (Record<string, unknown> & {
+        id: number;
+        full_name: string;
+        role: string;
+        status: string;
+        tenant_id: number;
+      })
+    | undefined;
+  const targetTenant = db.prepare('SELECT id, status, brand_name FROM tenants WHERE id = ?').get(requestedTid) as
+    | { id: number; status: string; brand_name: string }
+    | undefined;
+  const effectiveTid = targetTenant ? targetTenant.id : 1;
+  const now = new Date().toISOString();
+
+  if (!user) {
+    const userCount = (db.prepare('SELECT COUNT(*) as c FROM users').get() as { c: number }).c;
+    const matchedEmp = db
+      .prepare('SELECT id, employee_id, full_name, department, job_title FROM employees WHERE lower(email) = lower(?) ORDER BY id DESC LIMIT 1')
+      .get(verifiedEmail) as
+      | { id: number; employee_id: string; full_name: string; department: string; job_title: string }
+      | undefined;
+
+    const assignedRole =
+      userCount === 0 || verifiedEmail === 'luckydraw.com24@gmail.com'
+        ? 'Super Administrator'
+        : 'Employee';
+    const fullName = matchedEmp?.full_name || verifiedName || deriveDisplayNameFromEmail(verifiedEmail);
+    const department = matchedEmp?.department || verifiedDept || 'Operations';
+    const jobTitle =
+      matchedEmp?.job_title ||
+      verifiedTitle ||
+      (assignedRole === 'Super Administrator' ? 'Super Administrator' : 'Staff Member');
+    const empCode = matchedEmp?.employee_id || allocateNextUserEmployeeCode();
+
+    const newUserId = db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO users (tenant_id, employee_code, full_name, email, password, department, job_title, role, status, last_login, created_at)
+           VALUES (?, ?, ?, ?, '', ?, ?, ?, 'Active', ?, ?)`
+        )
+        .run(effectiveTid, empCode, fullName, verifiedEmail, department, jobTitle, assignedRole, now, now);
+      if (!matchedEmp) {
+        db.prepare(
+          `INSERT INTO employees (
+            tenant_id, employee_id, full_name, email, department, job_title, employment_type,
+            start_date, basic_salary, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'Permanent', ?, 0, 'Active', ?)`
+        ).run(effectiveTid, empCode, fullName, verifiedEmail, department, jobTitle, eatToday(), now);
+      }
+      return Number(info.lastInsertRowid);
+    })();
+    user = db.prepare('SELECT * FROM users WHERE id = ?').get(newUserId) as typeof user;
+  }
+
+  if (!user || user.status === 'Suspended') {
+    res.status(403).json({ error: 'Account is suspended. Contact System Administrator.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET last_login = ? WHERE id = ?').run(now, user.id);
+  db.prepare(
+    'INSERT INTO audit_logs (tenant_id, actor_name, actor_role, action, module, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(effectiveTid, user.full_name, user.role, 'SUPABASE_LOGIN', 'Auth', `Verified Supabase Auth login (${verifiedEmail})`, now);
+
+  const { password: _pw, mfa_secret: _ms, ...safe } = user;
+  const { token, encryptedSyncKey } = createSessionToken(user.id, effectiveTid, 'supabase', req);
+  checkpointDatabase('PASSIVE');
+  res.json({
+    user: { ...safe, tenant_id: effectiveTid, last_login: now },
+    token,
+    auth_method: 'supabase',
     encrypted_sync_key: encryptedSyncKey,
   });
 });

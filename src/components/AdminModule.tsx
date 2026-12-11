@@ -32,10 +32,12 @@ import {
   X,
 } from 'lucide-react';
 import { api, getCompanyDeviceUid, getDetectedDeviceLabel } from '../api';
+import { tryUploadFileToSupabaseBucket } from '../lib/supabaseStorage';
 import { AdminAppDownloadsTab } from './AdminAppDownloadsTab';
 import { FirebaseHealthDashboard } from './FirebaseHealthDashboard';
 import { LocalDiskSyncCard } from './LocalDiskSyncCard';
 import { PasswordInput } from './PasswordInput';
+import { SupabaseWorkspaceCard } from './SupabaseWorkspaceCard';
 import { useI18n } from '../i18n/I18nProvider';
 import { EN_DICTIONARY, STATIC_LOCALE_CODES, WORLD_LANGUAGES, findWorldLanguage } from '../i18n/languages';
 import type {
@@ -716,6 +718,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         ...(field === 'stamp_data' ? { stamp: false } : {}),
         ...(field === 'signature_data' ? { signature: false } : {}),
       }));
+      void tryUploadFileToSupabaseBucket(file, 'company-logo', field);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load image asset');
     }
@@ -735,6 +738,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
       } else {
         setEditUserForm((prev) => ({ ...prev, photo_data: dataUrl, clear_photo: false }));
       }
+      void tryUploadFileToSupabaseBucket(file, 'avatars', 'staff_avatar');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load staff photo');
     }
@@ -4022,9 +4026,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({
         </div>
       )}
 
-      {/* Firebase Cloud Database & Storage Health Dashboard */}
+      {/* Firebase & Supabase Cloud Database & Storage Health Dashboard */}
       {tab === 'firebase-health' && (
-        <FirebaseHealthDashboard activeTenantId={activeTenantId} currentUserRole={currentUserRole} />
+        <div className="space-y-6">
+          <SupabaseWorkspaceCard />
+          <FirebaseHealthDashboard activeTenantId={activeTenantId} currentUserRole={currentUserRole} />
+        </div>
       )}
     </div>
   );

@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  CheckCircle2,
   Fingerprint,
   Globe,
   KeyRound,
   LogIn,
+  MailCheck,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   UserPlus,
@@ -16,6 +19,13 @@ import {
   getFirebaseAuthorizedOriginStatus,
   signInWithCorporateGooglePopup,
 } from '../lib/firebase';
+import {
+  resendConfirmationEmail,
+  resetPasswordWithSupabase,
+  signInWithEmail,
+  signInWithGoogle,
+  signUpWithEmail,
+} from '../lib/supabaseClient.js';
 import type {
   AuthSessionResponse,
   CompanySettings,
@@ -104,10 +114,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [regFullName, setRegFullName] = useState('');
   const [regEmail, setRegEmail] = useState(() => loadLastLoginEmail());
   const [regPassword, setRegPassword] = useState('');
+  const [regConfirmPassword, setRegConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
   const [regDepartment, setRegDepartment] = useState('Operations');
   const [regJobTitle, setRegJobTitle] = useState('Staff Member');
   const [regCompanyCode, setRegCompanyCode] = useState('');
+  const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
+  const [resendingConfirmation, setResendingConfirmation] = useState(false);
 
   // Corporate Google Sign-In inline prompt
   const [googlePromptOpen, setGooglePromptOpen] = useState(false);
@@ -177,9 +191,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    setPendingConfirmationEmail(null);
     const cleanEmail = email.trim().toLowerCase();
     const shouldSave = forceSaveAndEnter || saveIfNew;
     try {
+      // 1. Primary Supabase Auth Sign-In when online and not using local save-and-enter quick create
+      if (navigator.onLine && !forceSaveAndEnter) {
+        const { data: sbData, error: sbError } = await signInWithEmail(cleanEmail, password);
+        if (!sbError && sbData.session?.access_token) {
+          const auth = await api.post<AuthSessionResponse>('/api/auth/supabase', {
+            access_token: sbData.session.access_token,
+            tenant_id: activeTenantId,
+          });
+          saveLastLoginEmail(cleanEmail);
+          setUnregisteredOffer(null);
+          onLogin(auth);
+          return;
+        }
+        if (sbError && /email not confirmed/i.test(sbError.message)) {
+          setPendingConfirmationEmail(cleanEmail);
+          setInfoMsg('Check your email and confirm your account before signing in.');
+          return;
+        }
+      }
+
+      // 2. Fallback to Corporate SQLite / Local Workspace Auth (supports offline & existing accounts)
       const auth = await api.post<AuthSessionResponse>('/api/auth/login', {
         email: cleanEmail,
         password,
@@ -242,28 +278,93 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    setPendingConfirmationEmail(null);
     const cleanEmail = regEmail.trim().toLowerCase();
+    const cleanName = regFullName.trim() || deriveNameHint(cleanEmail);
     try {
       if (regPassword.trim().length < 8 || !/[A-Za-z]/.test(regPassword) || !/[0-9]/.test(regPassword)) {
         throw new Error('Password must be at least 8 characters long and include both a letter and a number.');
       }
+      if (regConfirmPassword && regPassword !== regConfirmPassword) {
+        throw new Error('Password and Confirm Password do not match.');
+      }
       if (!bootstrap.hasUsers && regCompanyCode.trim().length > 0 && regCompanyCode.trim().length < 4) {
         throw new Error('Company Security Code must be at least 4 characters (or leave blank to skip device lock).');
       }
-      const auth = await api.post<AuthSessionResponse>('/api/auth/register', {
-        full_name: regFullName.trim() || deriveNameHint(cleanEmail),
+
+      // 1. Register with Supabase Auth
+      const { data: sbData, error: sbErr } = await signUpWithEmail({
         email: cleanEmail,
         password: regPassword,
+        fullName: cleanName,
         department: regDepartment.trim() || 'Operations',
-        job_title: regJobTitle.trim() || 'Staff Member',
+        jobTitle: regJobTitle.trim() || 'Staff Member',
+      });
+
+      if (sbErr) {
+        throw new Error(sbErr.message || 'Supabase account registration failed.');
+      }
+
+      // 2. CRITICAL AUTH GUARD: If data.session is null, DO NOT redirect to the dashboard.
+      // Ask the user to check their email and confirm their account first.
+      if (!sbData.session) {
+        saveLastLoginEmail(cleanEmail);
+        setPendingConfirmationEmail(cleanEmail);
+        setEmail(cleanEmail);
+        setRegPassword('');
+        setRegConfirmPassword('');
+        setInfoMsg(`Account created for ${cleanEmail}. Check your email and confirm your account before signing in.`);
+        return;
+      }
+
+      // 3. Session exists immediately (email confirmation disabled): bridge into workspace
+      const auth = await api.post<AuthSessionResponse>('/api/auth/supabase', {
+        access_token: sbData.session.access_token,
         tenant_id: activeTenantId,
-        ...(!bootstrap.hasUsers && regCompanyCode.trim().length >= 4 ? { company_code: regCompanyCode.trim() } : {}),
       });
       saveLastLoginEmail(cleanEmail);
       window.dispatchEvent(new Event('sevensunday:device-security-changed'));
       onLogin(auth);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Account registration failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    const target = (pendingConfirmationEmail || email || regEmail).trim().toLowerCase();
+    if (!target) return;
+    setResendingConfirmation(true);
+    setError(null);
+    try {
+      const { error: resendErr } = await resendConfirmationEmail(target);
+      if (resendErr) throw resendErr;
+      setInfoMsg(`Confirmation link re-sent to ${target}. Please check your inbox and spam folder.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend confirmation email.');
+    } finally {
+      setResendingConfirmation(false);
+    }
+  };
+
+  const handleContinueWithGoogle = async () => {
+    setLoading(true);
+    setError(null);
+    setInfoMsg(null);
+    try {
+      const { error: oauthErr } = await signInWithGoogle(window.location.origin);
+      if (oauthErr) {
+        // If Google provider is not yet turned on in Supabase Dashboard, try Firebase Google popup cleanly
+        if (/provider is not enabled|unsupported provider/i.test(oauthErr.message) && bootstrap.firebaseConfigured !== false) {
+          await handleFirebaseGooglePopup();
+          return;
+        }
+        throw oauthErr;
+      }
+      setInfoMsg('Redirecting to Google sign-in...');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google OAuth sign-in failed');
     } finally {
       setLoading(false);
     }
@@ -327,13 +428,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     setError(null);
     setInfoMsg(null);
+    const cleanEmail = resetEmail.trim().toLowerCase();
     try {
-      const res = await api.post<{ ok: boolean; delivered: boolean; message: string }>(
-        '/api/auth/password-reset/request',
-        { email: resetEmail.trim() }
-      );
-      setInfoMsg(res.message || 'Recovery code sent. Enter the code below.');
-      setResetStep('confirm');
+      const { error: sbResetErr } = await resetPasswordWithSupabase(cleanEmail);
+      if (!sbResetErr) {
+        setInfoMsg(`Password reset email sent to ${cleanEmail}. Check your inbox to set a new password.`);
+      }
+      const res = await api
+        .post<{ ok: boolean; delivered: boolean; message: string }>(
+          '/api/auth/password-reset/request',
+          { email: cleanEmail }
+        )
+        .catch(() => null);
+      if (res?.delivered) {
+        setInfoMsg(res.message || 'Recovery code sent. Enter the code below.');
+        setResetStep('confirm');
+      } else if (sbResetErr) {
+        throw sbResetErr;
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send password recovery email');
     } finally {
@@ -529,19 +641,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 type="button"
                 disabled={loading}
                 onClick={() => {
-                  setError(null);
-                  setInfoMsg(null);
-                  if (bootstrap.firebaseConfigured !== false) {
-                    void handleFirebaseGooglePopup();
-                    return;
-                  }
-                  if (!bootstrap.googleConfigured) {
-                    setInfoMsg(
-                      'Verified Google OAuth requires Firebase or GOOGLE_CLIENT_ID configured. Use Corporate Email & Password or Biometric Passkey below.'
-                    );
-                    return;
-                  }
-                  setGooglePromptOpen(true);
+                  void handleContinueWithGoogle();
                 }}
                 className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-bold text-[#172033] dark:text-white bg-white dark:bg-slate-800 hover:bg-[#EAF4FF] dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:border-[#087CEB] rounded-lg transition-colors shadow-sm"
               >
@@ -563,7 +663,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                   />
                 </svg>
-                <span>Sign In with Corporate Account</span>
+                <span>Continue with Google</span>
               </button>
             ) : (
               <form
@@ -650,8 +750,47 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
         )}
         {infoMsg && (
-          <div className="mb-4 px-3.5 py-2.5 text-xs font-medium text-sky-900 bg-sky-50 dark:bg-sky-950/60 dark:text-sky-200 border border-sky-200 dark:border-sky-800 rounded-lg">
-            {infoMsg}
+          <div className="mb-4 px-3.5 py-2.5 text-xs font-medium text-sky-900 bg-sky-50 dark:bg-sky-950/60 dark:text-sky-200 border border-sky-200 dark:border-sky-800 rounded-lg flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 text-[#087CEB] shrink-0 mt-0.5" />
+            <span>{infoMsg}</span>
+          </div>
+        )}
+
+        {pendingConfirmationEmail && (
+          <div className="mb-4 p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <MailCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+                <div className="font-bold text-sm">Check your email and confirm your account</div>
+                <p>
+                  We sent a verification link to <span className="font-mono font-bold">{pendingConfirmationEmail}</span>.
+                  Open your inbox and confirm your email before entering the dashboard.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                disabled={resendingConfirmation}
+                onClick={() => void handleResendConfirmation()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#18243A] bg-white hover:bg-emerald-100 border border-emerald-300 rounded-lg disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${resendingConfirmation ? 'animate-spin' : ''}`} />
+                {resendingConfirmation ? 'Sending...' : 'Resend Confirmation Email'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingConfirmationEmail(null);
+                  setAuthTab('login');
+                  setEmail(pendingConfirmationEmail);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] rounded-lg"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Go to Sign In
+              </button>
+            </div>
           </div>
         )}
 
@@ -1010,9 +1149,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   />
                 </div>
 
+                <div>
+                  <label className="block text-xs font-semibold text-[#172033] dark:text-slate-300 mb-1">
+                    Confirm Password *
+                  </label>
+                  <PasswordInput
+                    required
+                    minLength={8}
+                    placeholder="Re-enter your password"
+                    value={regConfirmPassword}
+                    onChange={(e) => setRegConfirmPassword(e.target.value)}
+                    visible={showRegConfirmPassword}
+                    onVisibilityChange={setShowRegConfirmPassword}
+                    previewLabel="Confirm Password Preview"
+                    className="w-full px-3.5 py-2 text-sm text-[#172033] dark:text-white bg-[#F8FAFC] dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:border-[#087CEB]"
+                  />
+                  {regConfirmPassword && regPassword !== regConfirmPassword && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">
+                      Passwords do not match yet.
+                    </p>
+                  )}
+                </div>
+
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || (Boolean(regConfirmPassword) && regPassword !== regConfirmPassword)}
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-white bg-[#087CEB] hover:bg-[#0265C4] disabled:opacity-60 rounded-lg transition-colors"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -1020,7 +1181,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     ? t('common.loading', 'Creating Account...')
                     : !bootstrap.hasUsers
                     ? t('auth.createAdmin')
-                    : 'Save & Enter Workspace'}
+                    : 'Create Account'}
                 </button>
               </form>
             )}

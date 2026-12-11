@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   Clock,
   Cpu,
+  Database,
   Download,
   FileSpreadsheet,
   FileText,
@@ -23,6 +24,8 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { ALL_COMPANY_FORMS } from '../data/companyFormsCatalog';
+import { fetchSupabaseDashboardStats, type SupabaseDashboardStats } from '../lib/supabaseData';
 import type { CompanySettings, DashboardSummary, ModuleKey } from '../types';
 import { formatMoney } from '../utils/ethiopianCalendar';
 import { printWithAutoFit } from '../utils/printFit';
@@ -58,6 +61,37 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   const [hoveredDeptIdx, setHoveredDeptIdx] = useState<number | null>(null);
   const [hoveredSliceIdx, setHoveredSliceIdx] = useState<number | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [sbStats, setSbStats] = useState<SupabaseDashboardStats | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSbStats = async () => {
+      const data = await fetchSupabaseDashboardStats();
+      if (!cancelled) {
+        setSbStats(data);
+      }
+    };
+    void loadSbStats();
+    const onMutated = () => void loadSbStats();
+    window.addEventListener('sevensunday:data-mutated', onMutated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('sevensunday:data-mutated', onMutated);
+    };
+  }, []);
+
+  const sbActive = Boolean(sbStats?.authenticated);
+  const effectiveActiveEmployees = Math.max(summary?.activeEmployees ?? 0, sbActive ? sbStats!.counts.employees : 0);
+  const effectiveTotalEmployees = Math.max(summary?.totalEmployees ?? 0, sbActive ? sbStats!.counts.employees : 0);
+  const effectiveAttendanceLogs = Math.max(summary?.totalAttendanceToday ?? 0, sbActive ? sbStats!.counts.attendance : 0);
+  const effectiveFormSubmissions = Math.max(summary?.totalFormSubmissions ?? 0, sbActive ? sbStats!.counts.formSubmissions : 0);
+  const effectiveDocuments = Math.max(summary?.totalDocuments ?? 0, sbActive ? sbStats!.counts.companyDocuments : 0);
+  const effectiveLeaves = Math.max(summary?.pendingLeaves ?? 0, sbActive ? sbStats!.counts.leaves : 0);
+  const effectiveOpenPOs = Math.max(summary?.openPurchaseOrders ?? 0, sbActive ? sbStats!.counts.purchasingOrders : 0);
+  const effectiveVehicles = Math.max(summary?.activeVehicles ?? 0, sbActive ? sbStats!.counts.vehicles : 0);
+  const effectiveGatePasses = Math.max(summary?.activeGatePasses ?? 0, sbActive ? sbStats!.counts.gatePasses : 0);
+  const effectiveChatMessages = Math.max(summary?.chatMessages ?? 0, sbActive ? sbStats!.counts.chatMessages : 0);
+  const effectiveChatChannels = summary?.chatChannels ?? 0;
 
   const logoSrc =
     company?.logo_data && company.logo_data.startsWith('data:')
@@ -73,14 +107,14 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
   }> = [
     {
       title: 'Workforce Headcount',
-      value: `${summary?.activeEmployees ?? 0} / ${summary?.totalEmployees ?? 0}`,
+      value: `${effectiveActiveEmployees} / ${effectiveTotalEmployees}`,
       detail: `${summary?.departmentBreakdown?.length ?? 0} active departments`,
       module: 'hr',
       icon: <Users className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Attendance & Overtime',
-      value: `${summary?.totalAttendanceToday ?? 0} logs`,
+      value: `${effectiveAttendanceLogs} logs`,
       detail: `${summary?.lateArrivalsCount ?? 0} late · ${summary?.openRegisters ?? 0} open · OT ${money(summary?.totalOtPay ?? 0)}`,
       module: 'attendance',
       icon: <Clock className="w-4 h-4 text-[#087CEB]" />,
@@ -102,28 +136,28 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     {
       title: 'Monthly Payroll Net',
       value: money(summary?.monthlyPayrollTotal ?? 0),
-      detail: `${summary?.payrollStaffCount ?? 0} payroll rows · Absence -${money(summary?.payrollAbsenceTotal ?? 0)}`,
+      detail: `${Math.max(summary?.payrollStaffCount ?? 0, sbActive ? sbStats!.counts.payrollRecords : 0)} payroll rows · Absence -${money(summary?.payrollAbsenceTotal ?? 0)}`,
       module: 'payroll',
       icon: <Wallet className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Company Forms & Evaluations',
-      value: `${summary?.totalFormSubmissions ?? 0} filed`,
-      detail: `${summary?.pendingFormApprovals ?? 0} pending review · 316 templates`,
+      value: `${effectiveFormSubmissions} filed`,
+      detail: `${summary?.pendingFormApprovals ?? 0} pending review · ${ALL_COMPANY_FORMS.length} templates`,
       module: 'company-forms',
       icon: <ClipboardCheck className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Materials Inventory',
       value: money(summary?.totalInventoryValue ?? 0),
-      detail: `${summary?.lowStockMaterials ?? 0} low-stock alerts · ${summary?.pendingMaterialRequests ?? 0} requests`,
+      detail: `${summary?.lowStockMaterials ?? 0} low-stock alerts · ${sbActive ? sbStats!.counts.materials : summary?.pendingMaterialRequests ?? 0} stock records`,
       module: 'materials',
       icon: <Package className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Sales & CRM Pipeline',
       value: money(summary?.pipelineValue ?? 0),
-      detail: `Paid orders: ${money(summary?.paidSalesTotal ?? 0)}`,
+      detail: `Paid orders: ${money(summary?.paidSalesTotal ?? 0)}${sbActive ? ` · ${sbStats!.counts.salesOrders} synced` : ''}`,
       module: 'sales-crm',
       icon: <TrendingUp className="w-4 h-4 text-[#087CEB]" />,
     },
@@ -136,35 +170,35 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     },
     {
       title: 'Procurement & Purchasing',
-      value: `${summary?.openPurchaseOrders ?? 0} open POs`,
+      value: `${effectiveOpenPOs} open POs`,
       detail: `${summary?.pendingMaterialRequests ?? 0} pending material requisitions`,
       module: 'purchasing',
       icon: <ShoppingCart className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Leave Requests',
-      value: `${summary?.pendingLeaves ?? 0} pending`,
+      value: `${effectiveLeaves} pending`,
       detail: 'Awaiting HR & manager approval',
       module: 'leave',
       icon: <CalendarOff className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Secretary A4 Documents',
-      value: `${summary?.totalDocuments ?? 0} issued`,
-      detail: 'Letters, memos, stamps & QR verification',
+      value: `${effectiveDocuments} issued`,
+      detail: `${sbActive ? `${sbStats!.counts.userFiles} private files stored · ` : ''}Letters, memos, stamps & QR verification`,
       module: 'secretary',
       icon: <FileText className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Fleet & Maintenance',
-      value: `${summary?.activeVehicles ?? 0} vehicles`,
+      value: `${effectiveVehicles} vehicles`,
       detail: `${summary?.pendingMaintenanceCount ?? 0} equipment tasks · ${summary?.totalAssetsIssued ?? 0} assets`,
       module: 'vehicles',
       icon: <Truck className="w-4 h-4 text-[#087CEB]" />,
     },
     {
       title: 'Single-Use Gate Pass',
-      value: `${summary?.activeGatePasses ?? 0} active`,
+      value: `${effectiveGatePasses} active`,
       detail: 'One-time QR security pass · Auto-locks after exit',
       module: 'gate-pass',
       icon: <ShieldCheck className="w-4 h-4 text-[#087CEB]" />,
@@ -179,7 +213,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
     {
       title: 'Device Connections & Chat',
       value: `${summary?.connectedDevices ?? 0} / ${summary?.totalDevices ?? 0} devices`,
-      detail: `${summary?.chatChannels ?? 11} chat channels · ${summary?.chatMessages ?? 0} messages`,
+      detail: `${effectiveChatChannels} chat channels · ${effectiveChatMessages} messages`,
       module: allowedModules.includes('devices') ? 'devices' : 'chat',
       icon: allowedModules.includes('devices') ? (
         <Cpu className="w-4 h-4 text-[#087CEB]" />
@@ -490,7 +524,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#172033] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-[#087CEB] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <ClipboardCheck className="w-3.5 h-3.5 text-[#087CEB]" />
-                Company Forms (316)
+                Company Forms ({ALL_COMPANY_FORMS.length})
               </button>
             )}
             {allowedModules.includes('devices') && (
@@ -535,6 +569,44 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
         </div>
       </div>
 
+      {/* Live Supabase User Database Counts Banner (when authenticated via Supabase Auth) */}
+      {sbStats?.authenticated && (
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs">
+            <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800">
+              <Database className="w-4 h-4 text-emerald-600" />
+            </span>
+            <div>
+              <div className="font-bold text-[#172033] dark:text-white">
+                Supabase Authenticated User Counts ({sbStats.userEmail})
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                User ID: <span className="font-mono">{sbStats.userId}</span> · Total Saved Records:{' '}
+                <strong className="font-mono text-[#087CEB]">{sbStats.counts.totalRecords}</strong> · Private Files:{' '}
+                <strong className="font-mono text-emerald-600">{sbStats.counts.userFiles}</strong>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <span className="px-2.5 py-1 rounded bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              Staff: {sbStats.counts.employees}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              Attendance: {sbStats.counts.attendance}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              Materials: {sbStats.counts.materials}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              Docs: {sbStats.counts.companyDocuments}
+            </span>
+            <span className="px-2.5 py-1 rounded bg-[#F8FAFC] dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              Files: {sbStats.counts.userFiles}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Primary Executive KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
@@ -575,11 +647,11 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({
             </span>
           </div>
           <div className="mt-2.5 text-2xl font-bold text-[#172033] dark:text-white font-mono tabular-nums">
-            {summary?.activeEmployees ?? 0}{' '}
-            <span className="text-sm font-normal text-slate-400">/ {summary?.totalEmployees ?? 0}</span>
+            {effectiveActiveEmployees}{' '}
+            <span className="text-sm font-normal text-slate-400">/ {effectiveTotalEmployees}</span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {summary?.totalAttendanceToday ?? 0} attendance logs · {summary?.pendingLeaves ?? 0} leaves pending
+            {effectiveAttendanceLogs} attendance logs · {effectiveLeaves} leaves pending
           </div>
         </div>
 
