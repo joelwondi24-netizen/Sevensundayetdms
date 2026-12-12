@@ -195,6 +195,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       .catch(() => {
         // ignore transient boot status failure
       });
+
+    const onSbBridgeErr = (evt: Event) => {
+      const msg = (evt as CustomEvent<string>).detail;
+      if (msg) setError(msg);
+    };
+    window.addEventListener('sevensunday:supabase-auth-error', onSbBridgeErr);
+    return () => window.removeEventListener('sevensunday:supabase-auth-error', onSbBridgeErr);
   }, []);
 
   const switchAuthTab = (target: 'login' | 'register') => {

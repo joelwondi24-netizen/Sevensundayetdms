@@ -1,5 +1,30 @@
-import { getCurrentSupabaseUser, supabase } from './supabaseClient';
-import { tryUploadDataUrlToSupabaseBucket } from './supabaseStorage';
+import { getCurrentSupabaseUser, SUPABASE_URL, SUPABASE_ANON_KEY, supabase } from './supabaseClient';
+import {
+  deleteFileFromSupabaseBucket,
+  probeSupabaseStorageConnection,
+  tryUploadDataUrlToSupabaseBucket,
+  uploadFileToSupabaseBucket,
+  type SupabaseStorageProbe,
+} from './supabaseStorage';
+
+let lastSyncError: string | null = null;
+let lastSyncAt: string | null = null;
+
+function recordSyncResult(err: { message?: string; code?: string } | null | undefined, opLabel: string) {
+  if (err) {
+    lastSyncError = `${opLabel}: ${err.message || err.code || 'Supabase write failed'}`;
+  } else {
+    lastSyncError = null;
+    lastSyncAt = new Date().toISOString();
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sevensunday:supabase-status'));
+  }
+}
+
+export function getSupabaseSyncStatus(): { lastSyncError: string | null; lastSyncAt: string | null } {
+  return { lastSyncError, lastSyncAt };
+}
 
 export interface SupabaseDashboardStats {
   authenticated: boolean;
@@ -8,6 +33,7 @@ export interface SupabaseDashboardStats {
   userName: string | null;
   schemaReady: boolean;
   schemaError: string | null;
+  storage: SupabaseStorageProbe;
   counts: {
     employees: number;
     attendance: number;
@@ -57,21 +83,86 @@ async function countUserRows(
     const missing =
       error.code === '42P01' ||
       error.code === 'PGRST205' ||
-      /does not exist|schema cache/i.test(error.message);
+      /does not exist|schema cache|could not find the table/i.test(error.message);
     return { count: 0, missingTable: missing, error: error.message };
   }
   return { count: count ?? 0, missingTable: false, error: null };
 }
 
 /**
+ * Probes whether core Supabase tables exist in PostgREST even before a user signs in.
+ */
+export async function probeSupabaseDatabaseSchema(): Promise<{
+  reachable: boolean;
+  tablesReady: boolean;
+  missingTables: string[];
+  error: string | null;
+}> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return {
+      reachable: false,
+      tablesReady: false,
+      missingTables: ['profiles', 'employees', 'user_files'],
+      error: 'Supabase URL or publishable key is missing.',
+    };
+  }
+  const tables = [
+    'profiles',
+    'employees',
+    'attendance_records',
+    'materials',
+    'sales_orders',
+    'company_documents',
+    'user_files',
+    'activity_logs',
+  ];
+  const missingTables: string[] = [];
+  let firstError: string | null = null;
+  let reachable = false;
+
+  for (const tbl of tables) {
+    const { error } = await supabase.from(tbl).select('id', { count: 'exact', head: true }).limit(1);
+    if (!error) {
+      reachable = true;
+      continue;
+    }
+    reachable = true;
+    const isMissing =
+      error.code === '42P01' ||
+      error.code === 'PGRST205' ||
+      /does not exist|schema cache|could not find the table/i.test(error.message);
+    if (isMissing) {
+      missingTables.push(`public.${tbl}`);
+      if (!firstError) firstError = error.message;
+    } else if (!firstError && !/jwt|permission|rls/i.test(error.message)) {
+      firstError = error.message;
+    }
+  }
+
+  return {
+    reachable,
+    tablesReady: missingTables.length === 0,
+    missingTables,
+    error:
+      missingTables.length > 0
+        ? `Tables missing in Supabase project (${missingTables.join(', ')}). Run the full supabase/schema.sql script in your Supabase SQL Editor.`
+        : firstError,
+  };
+}
+
+/**
  * Requirements:
  * 1. Fetch the current authenticated user using `supabase.auth.getUser()`
  * 2. Count records in the core Supabase tables where `user_id = currentUser.id`
- * 3. Return real counts so the Dashboard updates dynamically from the database.
+ * 3. Return real counts + Storage bucket connectivity so the Dashboard updates dynamically.
  */
 export async function fetchSupabaseDashboardStats(): Promise<SupabaseDashboardStats> {
   const fetchedAt = new Date().toISOString();
-  const user = await getCurrentSupabaseUser();
+  const [user, storageProbe, schemaProbe] = await Promise.all([
+    getCurrentSupabaseUser(),
+    probeSupabaseStorageConnection(),
+    probeSupabaseDatabaseSchema(),
+  ]);
 
   if (!user) {
     return {
@@ -79,8 +170,9 @@ export async function fetchSupabaseDashboardStats(): Promise<SupabaseDashboardSt
       userId: null,
       userEmail: null,
       userName: null,
-      schemaReady: false,
-      schemaError: null,
+      schemaReady: schemaProbe.tablesReady,
+      schemaError: schemaProbe.error,
+      storage: storageProbe,
       counts: { ...EMPTY_COUNTS },
       fetchedAt,
     };
@@ -131,8 +223,8 @@ export async function fetchSupabaseDashboardStats(): Promise<SupabaseDashboardSt
     chatMessages,
     userFiles,
   ];
-  const missingAny = results.some((r) => r.missingTable);
-  const firstErr = results.find((r) => r.error)?.error || null;
+  const missingAny = results.some((r) => r.missingTable) || !schemaProbe.tablesReady;
+  const firstErr = results.find((r) => r.error)?.error || schemaProbe.error || null;
 
   const counts = {
     employees: employees.count,
@@ -174,16 +266,112 @@ export async function fetchSupabaseDashboardStats(): Promise<SupabaseDashboardSt
       'Supabase User',
     schemaReady: !missingAny,
     schemaError: missingAny
-      ? 'Run supabase/schema.sql inside your Supabase Dashboard SQL Editor to initialize all tables and RLS policies.'
+      ? firstErr || 'Run supabase/schema.sql inside your Supabase Dashboard SQL Editor to initialize all tables and RLS policies.'
       : firstErr,
+    storage: storageProbe,
     counts,
     fetchedAt,
   };
 }
 
+export interface SupabaseDiagnosticReport {
+  ok: boolean;
+  authOk: boolean;
+  databaseOk: boolean;
+  storageOk: boolean;
+  bucketUsed: string;
+  details: string[];
+}
+
+/**
+ * Runs a live end-to-end read/write test against Supabase Database & Storage.
+ */
+export async function runSupabaseConnectionDiagnostic(): Promise<SupabaseDiagnosticReport> {
+  const details: string[] = [];
+  const user = await getCurrentSupabaseUser();
+  if (!user) {
+    const schema = await probeSupabaseDatabaseSchema();
+    details.push('Auth: Not signed into Supabase Auth yet.');
+    details.push(
+      schema.tablesReady
+        ? 'Database Schema: Tables exist in Supabase.'
+        : `Database Schema: ${schema.error || 'Missing tables — run supabase/schema.sql.'}`
+    );
+    return {
+      ok: false,
+      authOk: false,
+      databaseOk: schema.tablesReady,
+      storageOk: false,
+      bucketUsed: '',
+      details,
+    };
+  }
+
+  details.push(`Auth: Signed in as ${user.email || user.id}`);
+
+  // 1. Database test: upsert own profile & log activity
+  let databaseOk = false;
+  const { error: profErr } = await supabase.from('profiles').upsert(
+    {
+      id: user.id,
+      email: user.email || null,
+      full_name: (user.user_metadata?.full_name as string | undefined) || user.email?.split('@')[0] || 'User',
+    },
+    { onConflict: 'id' }
+  );
+  if (profErr) {
+    details.push(`Database (profiles): FAILED — ${profErr.message}`);
+  } else {
+    const { error: logErr } = await supabase.from('activity_logs').insert({
+      user_id: user.id,
+      actor_name: user.email || 'User',
+      action: 'CONNECTION_TEST',
+      module: 'Supabase',
+      summary: 'Verified database read/write connection',
+    });
+    const { error: ufErr } = await supabase
+      .from('user_files')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id);
+    if (logErr) {
+      details.push(`Database (activity_logs): FAILED — ${logErr.message}`);
+    } else if (ufErr) {
+      details.push(`Database (user_files): FAILED — ${ufErr.message}`);
+    } else {
+      databaseOk = true;
+      details.push('Database: Read & write verified (profiles, activity_logs & user_files).');
+    }
+  }
+
+  // 2. Storage test: upload -> signed URL -> delete
+  let storageOk = false;
+  let bucketUsed = '';
+  try {
+    const probeFile = new File([`supabase-probe-${Date.now()}`], 'connection_probe.txt', {
+      type: 'text/plain',
+    });
+    const uploaded = await uploadFileToSupabaseBucket(probeFile, 'attachments', 'diagnostic_probe');
+    bucketUsed = uploaded.bucketName;
+    await deleteFileFromSupabaseBucket(uploaded.storagePath, uploaded.bucketName);
+    storageOk = true;
+    details.push(`Storage: Upload, signed URL & delete verified in bucket "${bucketUsed}".`);
+  } catch (err) {
+    details.push(`Storage: FAILED — ${err instanceof Error ? err.message : 'Upload/delete blocked'}`);
+  }
+
+  return {
+    ok: databaseOk && storageOk,
+    authOk: true,
+    databaseOk,
+    storageOk,
+    bucketUsed,
+    details,
+  };
+}
+
 /**
  * Mirrors existing REST API mutations into the corresponding Supabase PostgreSQL table
- * with `user_id = currentUser.id` (best-effort, non-blocking).
+ * with `user_id = currentUser.id` and records any error cleanly.
  */
 export async function syncApiMutationToSupabase(
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -216,11 +404,12 @@ export async function syncApiMutationToSupabase(
       else if (cleanUrl.startsWith('/api/chat/messages/')) targetTable = 'chat_messages';
 
       if (targetTable) {
-        await supabase
+        const { error } = await supabase
           .from(targetTable)
           .delete()
           .eq('user_id', user.id)
           .eq('external_ref', extRef);
+        recordSyncResult(error, `DELETE ${targetTable}`);
       }
       return;
     }
@@ -240,7 +429,7 @@ export async function syncApiMutationToSupabase(
           photoPath = up.storagePath;
         }
       }
-      await supabase.from('employees').insert({
+      const { error } = await supabase.from('employees').insert({
         user_id: user.id,
         external_ref: extRef || null,
         employee_code: String(rec.employee_id || `EMP-${Date.now()}`),
@@ -255,11 +444,12 @@ export async function syncApiMutationToSupabase(
         photo_path: photoPath,
         status: String(rec.status || 'Active'),
       });
+      recordSyncResult(error, 'employees');
       return;
     }
 
     if (cleanUrl === '/api/attendance' || cleanUrl.startsWith('/api/attendance/')) {
-      await supabase.from('attendance_records').insert({
+      const { error } = await supabase.from('attendance_records').insert({
         user_id: user.id,
         external_ref: extRef || null,
         employee_code: String(rec.employee_id || ''),
@@ -271,11 +461,12 @@ export async function syncApiMutationToSupabase(
         overtime_hours: Number(rec.overtime_hours || 0),
         status: String(rec.status || 'Present'),
       });
+      recordSyncResult(error, 'attendance_records');
       return;
     }
 
     if (cleanUrl === '/api/materials' || /^\/api\/materials\/\d+$/.test(cleanUrl)) {
-      await supabase.from('materials').insert({
+      const { error } = await supabase.from('materials').insert({
         user_id: user.id,
         external_ref: extRef || null,
         sku: String(rec.sku || `SKU-${Date.now()}`),
@@ -287,11 +478,12 @@ export async function syncApiMutationToSupabase(
         stock_qty: Number(rec.stock_qty || 0),
         status: 'Active',
       });
+      recordSyncResult(error, 'materials');
       return;
     }
 
     if (cleanUrl.startsWith('/api/sales-orders')) {
-      await supabase.from('sales_orders').insert({
+      const { error } = await supabase.from('sales_orders').insert({
         user_id: user.id,
         external_ref: extRef || null,
         order_number: String(rec.order_number || `SO-${Date.now()}`),
@@ -301,11 +493,12 @@ export async function syncApiMutationToSupabase(
         currency: String(rec.currency || 'ETB'),
         payment_status: String(rec.payment_status || 'Pending'),
       });
+      recordSyncResult(error, 'sales_orders');
       return;
     }
 
     if (cleanUrl.startsWith('/api/purchasing')) {
-      await supabase.from('purchasing_orders').insert({
+      const { error } = await supabase.from('purchasing_orders').insert({
         user_id: user.id,
         external_ref: extRef || null,
         po_number: String(rec.po_number || `PO-${Date.now()}`),
@@ -315,11 +508,12 @@ export async function syncApiMutationToSupabase(
         currency: String(rec.currency || 'ETB'),
         status: String(rec.status || 'Pending'),
       });
+      recordSyncResult(error, 'purchasing_orders');
       return;
     }
 
     if (cleanUrl.startsWith('/api/leaves')) {
-      await supabase.from('leaves').insert({
+      const { error } = await supabase.from('leaves').insert({
         user_id: user.id,
         external_ref: extRef || null,
         employee_name: String(rec.employee_name || 'Staff'),
@@ -330,11 +524,12 @@ export async function syncApiMutationToSupabase(
         reason: String(rec.reason || ''),
         status: String(rec.status || 'Pending'),
       });
+      recordSyncResult(error, 'leaves');
       return;
     }
 
     if (cleanUrl.startsWith('/api/gate-passes')) {
-      await supabase.from('gate_passes').insert({
+      const { error } = await supabase.from('gate_passes').insert({
         user_id: user.id,
         external_ref: extRef || null,
         pass_code: String(rec.pass_code || `GP-${Date.now()}`),
@@ -343,11 +538,12 @@ export async function syncApiMutationToSupabase(
         purpose: String(rec.purpose || ''),
         status: String(rec.status || 'Active'),
       });
+      recordSyncResult(error, 'gate_passes');
       return;
     }
 
     if (cleanUrl.startsWith('/api/company-forms')) {
-      await supabase.from('company_form_submissions').insert({
+      const { error } = await supabase.from('company_form_submissions').insert({
         user_id: user.id,
         external_ref: extRef || null,
         form_code: String(rec.form_code || 'FORM'),
@@ -357,11 +553,12 @@ export async function syncApiMutationToSupabase(
         payload: rec,
         status: String(rec.status || 'Submitted'),
       });
+      recordSyncResult(error, 'company_form_submissions');
       return;
     }
 
     if (cleanUrl.startsWith('/api/chat/channels/') && cleanUrl.endsWith('/messages')) {
-      await supabase.from('chat_messages').insert({
+      const { error } = await supabase.from('chat_messages').insert({
         user_id: user.id,
         external_ref: extRef || null,
         channel_name: String(rec.channel_name || 'general'),
@@ -369,8 +566,12 @@ export async function syncApiMutationToSupabase(
         content: String(rec.content || ''),
         attachment_name: String(rec.attachment_name || ''),
       });
+      recordSyncResult(error, 'chat_messages');
     }
-  } catch {
-    // Non-blocking cloud mirror; primary SQLite + offline queue always remain authoritative
+  } catch (err) {
+    recordSyncResult(
+      { message: err instanceof Error ? err.message : 'Supabase sync error' },
+      cleanUrl
+    );
   }
 }

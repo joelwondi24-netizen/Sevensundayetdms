@@ -567,8 +567,14 @@ export default function App() {
           setEncryptedSyncKey(null);
           setCurrentUser(null);
         }
-      } catch {
-        // ignore transient offline/bridge errors
+      } catch (err) {
+        if (!cancelled && !currentUser) {
+          window.dispatchEvent(
+            new CustomEvent('sevensunday:supabase-auth-error', {
+              detail: err instanceof Error ? err.message : 'Supabase session verification failed.',
+            })
+          );
+        }
       }
     };
     void syncSupabaseWorkspaceSession();

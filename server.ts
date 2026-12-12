@@ -3174,6 +3174,67 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
 });
 
+app.get('/api/supabase/schema-sql', (_req, res) => {
+  const schemaPath = path.resolve(process.cwd(), 'supabase', 'schema.sql');
+  if (!fs.existsSync(schemaPath)) {
+    res.status(404).json({ error: 'supabase/schema.sql not found.' });
+    return;
+  }
+  const rawUrl = String(process.env.SUPABASE_URL || 'https://yytrogtufgogzrxpwrxg.supabase.co').trim();
+  const projectRef = rawUrl.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i)?.[1] || 'yytrogtufgogzrxpwrxg';
+  const sql = fs.readFileSync(schemaPath, 'utf8');
+  res.json({ ok: true, projectRef, sql });
+});
+
+app.get('/api/supabase/health', async (_req, res) => {
+  const rawUrl = String(process.env.SUPABASE_URL || 'https://yytrogtufgogzrxpwrxg.supabase.co')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+  const apiKey = String(
+    process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      'sb_publishable_hxzDEd17MFoBRy8F8w2cxg_UD4t0j2U'
+  ).trim();
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.supabase.co')) {
+      res.status(500).json({ error: 'Invalid SUPABASE_URL configuration.' });
+      return;
+    }
+    const [authRes, profRes, empRes, filesRes] = await Promise.all([
+      fetch(`${parsed.origin}/auth/v1/settings`, { headers: { apikey: apiKey }, signal: AbortSignal.timeout(6000) }),
+      fetch(`${parsed.origin}/rest/v1/profiles?select=id&limit=1`, { headers: { apikey: apiKey }, signal: AbortSignal.timeout(6000) }),
+      fetch(`${parsed.origin}/rest/v1/employees?select=id&limit=1`, { headers: { apikey: apiKey }, signal: AbortSignal.timeout(6000) }),
+      fetch(`${parsed.origin}/rest/v1/user_files?select=id&limit=1`, { headers: { apikey: apiKey }, signal: AbortSignal.timeout(6000) }),
+    ]);
+    const profText = await profRes.text();
+    const empText = await empRes.text();
+    const filesText = await filesRes.text();
+    const missing = (status: number, body: string) =>
+      status === 404 || body.includes('PGRST205') || body.includes('42P01');
+    const missingTables = [
+      missing(profRes.status, profText) ? 'public.profiles' : null,
+      missing(empRes.status, empText) ? 'public.employees' : null,
+      missing(filesRes.status, filesText) ? 'public.user_files' : null,
+    ].filter(Boolean);
+    res.json({
+      ok: authRes.ok && missingTables.length === 0,
+      reachable: authRes.ok,
+      tablesReady: missingTables.length === 0,
+      missingTables,
+      projectRef: parsed.hostname.split('.')[0],
+    });
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      reachable: false,
+      tablesReady: false,
+      error: err instanceof Error ? err.message : 'Unable to reach Supabase',
+    });
+  }
+});
+
 function loadFirebaseAppletConfig(): {
   projectId?: string;
   apiKey?: string;

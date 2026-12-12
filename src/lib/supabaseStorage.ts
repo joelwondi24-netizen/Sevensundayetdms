@@ -108,6 +108,93 @@ async function resolveDownloadUrl(bucket: string, storagePath: string): Promise<
   return pubData?.publicUrl || '';
 }
 
+const CANDIDATE_BUCKETS = Array.from(
+  new Set([SUPABASE_STORAGE_BUCKET, 'app-files', 'files', 'app-file', 'app_files'].filter(Boolean))
+);
+
+let cachedActiveBucket: string | null = null;
+
+function isBucketNotFoundError(err: { message?: string; statusCode?: string | number } | null | undefined): boolean {
+  const msg = String(err?.message || '').toLowerCase();
+  const code = String(err?.statusCode || '');
+  return msg.includes('bucket not found') || msg.includes('nosuchbucket') || code === '404';
+}
+
+/**
+ * Resolves the active Supabase Storage bucket name (tries configured `app-files` first,
+ * then automatically falls back to `files`, `app-file`, or `app_files` if present).
+ */
+export async function resolveActiveSupabaseBucket(forceRefresh = false): Promise<string> {
+  if (cachedActiveBucket && !forceRefresh) return cachedActiveBucket;
+
+  const user = await getCurrentSupabaseUser();
+  if (!user) return SUPABASE_STORAGE_BUCKET;
+
+  for (const candidate of CANDIDATE_BUCKETS) {
+    const { error } = await supabase.storage.from(candidate).list(user.id, { limit: 1 });
+    if (!error) {
+      cachedActiveBucket = candidate;
+      return candidate;
+    }
+    if (!isBucketNotFoundError(error)) {
+      // Bucket exists (error is likely permission/RLS rather than missing bucket)
+      cachedActiveBucket = candidate;
+      return candidate;
+    }
+  }
+
+  return SUPABASE_STORAGE_BUCKET;
+}
+
+export interface SupabaseStorageProbe {
+  connected: boolean;
+  bucketName: string;
+  canList: boolean;
+  error: string | null;
+}
+
+export async function probeSupabaseStorageConnection(): Promise<SupabaseStorageProbe> {
+  const user = await getCurrentSupabaseUser();
+  if (!user) {
+    // Probe whether public/rest bucket route responds at all
+    return {
+      connected: false,
+      bucketName: SUPABASE_STORAGE_BUCKET,
+      canList: false,
+      error: 'Sign in with a Supabase account to connect your private Storage folder.',
+    };
+  }
+
+  for (const candidate of CANDIDATE_BUCKETS) {
+    const { error } = await supabase.storage.from(candidate).list(user.id, { limit: 1 });
+    if (!error) {
+      cachedActiveBucket = candidate;
+      return {
+        connected: true,
+        bucketName: candidate,
+        canList: true,
+        error: null,
+      };
+    }
+    if (!isBucketNotFoundError(error)) {
+      cachedActiveBucket = candidate;
+      return {
+        connected: false,
+        bucketName: candidate,
+        canList: false,
+        error: `Bucket "${candidate}" found, but Storage policy blocked listing: ${error.message}`,
+      };
+    }
+  }
+
+  return {
+    connected: false,
+    bucketName: SUPABASE_STORAGE_BUCKET,
+    canList: false,
+    error: `Storage bucket "${SUPABASE_STORAGE_BUCKET}" not found in this Supabase project. Create bucket "${SUPABASE_STORAGE_BUCKET}" (private) and run the storage RLS policies from supabase/schema.sql.`,
+  };
+}
+
 /**
  * Uploads a File directly to the authenticated user's folder inside Supabase Storage (`app-files`)
  * and logs file metadata into `public.user_files`.
@@ -124,10 +211,10 @@ export async function uploadFileToSupabaseBucket(
     throw new Error('Sign in with Supabase Auth first to upload files into your private storage folder.');
   }
 
-  const bucket = SUPABASE_STORAGE_BUCKET;
+  const bucket = await resolveActiveSupabaseBucket();
   const storagePath = buildUserScopedStoragePath(user.id, category, file.name);
 
-  const { error: uploadErr } = await supabase.storage
+  let uploadRes = await supabase.storage
     .from(bucket)
     .upload(storagePath, file, {
       cacheControl: '3600',
@@ -135,39 +222,52 @@ export async function uploadFileToSupabaseBucket(
       contentType: file.type || 'application/octet-stream',
     });
 
-  if (uploadErr) {
-    throw new Error(`Supabase Storage upload failed: ${uploadErr.message}`);
+  // Retry once with refreshed bucket resolution if cached bucket became stale
+  let activeBucket = bucket;
+  if (uploadRes.error && isBucketNotFoundError(uploadRes.error)) {
+    activeBucket = await resolveActiveSupabaseBucket(true);
+    if (activeBucket !== bucket) {
+      uploadRes = await supabase.storage
+        .from(activeBucket)
+        .upload(storagePath, file, {
+          cacheControl: '3600',
+          upsert: false,
+          contentType: file.type || 'application/octet-stream',
+        });
+    }
   }
 
-  const signedUrl = await resolveDownloadUrl(bucket, storagePath);
+  if (uploadRes.error) {
+    throw new Error(`Supabase Storage (${activeBucket}) upload failed: ${uploadRes.error.message}`);
+  }
+
+  const signedUrl = await resolveDownloadUrl(activeBucket, storagePath);
   const nowIso = new Date().toISOString();
 
-  // Record metadata in user_files (gracefully skip if schema.sql not run yet)
+  // Record metadata in user_files
   let recordId: string | undefined;
-  try {
-    const { data: inserted } = await supabase
-      .from('user_files')
-      .insert({
-        user_id: user.id,
-        bucket_name: bucket,
-        folder_category: category,
-        storage_path: storagePath,
-        file_name: file.name,
-        mime_type: file.type || 'application/octet-stream',
-        file_size: file.size,
-        public_url: signedUrl,
-        related_entity: relatedEntity,
-      })
-      .select('id')
-      .single();
-    recordId = inserted?.id;
-  } catch {
-    // non-fatal if table has not been created in SQL Editor yet
+  const { data: inserted, error: metaErr } = await supabase
+    .from('user_files')
+    .insert({
+      user_id: user.id,
+      bucket_name: activeBucket,
+      folder_category: category,
+      storage_path: storagePath,
+      file_name: file.name,
+      mime_type: file.type || 'application/octet-stream',
+      file_size: file.size,
+      public_url: signedUrl,
+      related_entity: relatedEntity,
+    })
+    .select('id')
+    .single();
+  if (!metaErr && inserted?.id) {
+    recordId = inserted.id;
   }
 
   return {
     id: recordId,
-    bucketName: bucket,
+    bucketName: activeBucket,
     folderCategory: category,
     storagePath,
     fileName: file.name,
@@ -227,7 +327,7 @@ export async function listUserFilesFromSupabase(
   const user = await getCurrentSupabaseUser();
   if (!user) return [];
 
-  const bucket = SUPABASE_STORAGE_BUCKET;
+  const bucket = await resolveActiveSupabaseBucket();
 
   // Prefer querying user_files metadata table first for rich metadata
   let query = supabase
@@ -293,14 +393,14 @@ export async function listUserFilesFromSupabase(
 /**
  * Deletes a file strictly owned by the authenticated user from Supabase Storage + `user_files`.
  */
-export async function deleteFileFromSupabaseBucket(storagePath: string): Promise<void> {
+export async function deleteFileFromSupabaseBucket(storagePath: string, bucketOverride?: string): Promise<void> {
   const user = await getCurrentSupabaseUser();
   if (!user) throw new Error('Authentication required.');
   if (!storagePath.startsWith(`${user.id}/`)) {
     throw new Error('Permission denied: cannot delete files outside your personal user folder.');
   }
 
-  const bucket = SUPABASE_STORAGE_BUCKET;
+  const bucket = bucketOverride || (await resolveActiveSupabaseBucket());
   const { error } = await supabase.storage.from(bucket).remove([storagePath]);
   if (error) {
     throw new Error(`Storage delete failed: ${error.message}`);
